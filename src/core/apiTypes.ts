@@ -30,7 +30,7 @@ export interface ApiErrorResponse {
   readonly message: string;
 }
 
-export const TRADE_FRONTIER_VERSION = '1.1.1';
+export const TRADE_FRONTIER_VERSION = '1.1.2';
 
 /** Mayor name granted access to the in-game Dev fast-track menu & endpoints. */
 export const DEV_MAYOR_NAME = 'Nev';
@@ -214,12 +214,6 @@ export type TownActionPayload =
       readonly col: number;
     }
   | {
-      readonly type: 'SET_FARM_AUTO_REPLANT';
-      readonly row: number;
-      readonly col: number;
-      readonly enabled: boolean;
-    }
-  | {
       readonly type: 'UPROOT_FARM_BED';
       readonly row: number;
       readonly col: number;
@@ -240,6 +234,7 @@ export type TownActionPayload =
       readonly row: number;
       readonly col: number;
       readonly recipeId: WorkshopRecipeId;
+      readonly fillQueue?: boolean;
     }
   | {
       readonly type: 'CANCEL_WORKSHOP';
@@ -247,12 +242,6 @@ export type TownActionPayload =
       readonly col: number;
       readonly queueIndex: number;
       readonly slotId?: string;
-    }
-  | {
-      readonly type: 'SET_WORKSHOP_STANDING_ORDER';
-      readonly row: number;
-      readonly col: number;
-      readonly recipeId: WorkshopRecipeId | null;
     }
   | {
       readonly type: 'CLAIM_CHARTER_ORDER';

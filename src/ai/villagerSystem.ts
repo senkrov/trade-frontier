@@ -840,9 +840,9 @@ function isBuildingWorkerPaused(
     !isBuildingOperational(b) ||
     (b.type === 'FARM_PLOT' && !hasPlantedBeds) ||
     (isRawProducerType(b.type) && isBuildingStorageFull(b)) ||
-    (isLivestockBuildingType(b.type) && isBuildingStorageFull(b)) ||
+    (isLivestockBuildingType(b.type) && (buildingStoredUnits(b) > 0 || isBuildingStorageFull(b))) ||
     (isWorkshopBuildingType(b.type) &&
-      ((b.craftQueue?.length ?? 0) === 0 && !b.standingRecipeId || isBuildingStorageFull(b)));
+      ((b.craftQueue?.length ?? 0) === 0 || isBuildingStorageFull(b)));
   return { paused, pausedByHunger };
 }
 

@@ -979,4 +979,128 @@ describe('v0.2.1 TownSyncManager & API Client', () => {
       }
     }
   });
+
+  it('v1.1.2 native Capacitor always resolves API & WS URLs to tf.senkrov.com, fails fast on boot restore timeout, and Worker CORS allows Capacitor origins', async () => {
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    try {
+      for (const loc of [
+        { protocol: 'https:', hostname: 'tf.senkrov.com' },
+        { protocol: 'https:', hostname: 'localhost' },
+        { protocol: 'http:', hostname: 'localhost' },
+        { protocol: 'capacitor:', hostname: 'localhost' },
+      ]) {
+        (globalThis as { window?: unknown }).window = {
+          location: loc,
+          Capacitor: { isNativePlatform: () => true },
+        };
+        expect(resolveApiBaseUrl()).toBe('https://tf.senkrov.com/api');
+      }
+
+      // Web hosted on tf.senkrov.com continues using same-origin /api
+      (globalThis as { window?: unknown }).window = {
+        location: { protocol: 'https:', hostname: 'tf.senkrov.com' },
+      };
+      expect(resolveApiBaseUrl()).toBe('/api');
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = prevWindow;
+      }
+    }
+
+    // Native client WS URL resolves explicitly to wss://tf.senkrov.com (even if constructed with relative baseUrl)
+    const nativeApi = new TradeFrontierApiClient({ baseUrl: 'https://tf.senkrov.com/api' });
+    expect(nativeApi.resolveEventsWsUrl('acc_1', 'tkt_1')).toBe(
+      'wss://tf.senkrov.com/api/events/ws?accountId=acc_1&ticket=tkt_1',
+    );
+    try {
+      (globalThis as { window?: unknown }).window = {
+        location: { protocol: 'capacitor:', hostname: 'localhost', host: 'localhost' },
+        Capacitor: { isNativePlatform: () => true },
+      };
+      const relNativeApi = new TradeFrontierApiClient({ baseUrl: '/api' });
+      expect(relNativeApi.resolveEventsWsUrl('acc_1', 'tkt_1')).toBe(
+        'wss://tf.senkrov.com/api/events/ws?accountId=acc_1&ticket=tkt_1',
+      );
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = prevWindow;
+      }
+    }
+
+    // Worker CORS preflight allows Capacitor origins across GET, POST, PUT, DELETE, OPTIONS + auth headers
+    const { harness, db } = await createTestD1();
+    try {
+      const app = createWorkerApp({ now: () => 1_760_000_000_000 });
+      const env: Env = { DB: db };
+      const ctx = { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext;
+      for (const capOrigin of ['https://localhost', 'capacitor://localhost', 'http://localhost']) {
+        const req = new Request('https://tf.senkrov.com/api/town', {
+          method: 'OPTIONS',
+          headers: {
+            Origin: capOrigin,
+            'Access-Control-Request-Method': 'DELETE',
+            'Access-Control-Request-Headers': 'Authorization, Content-Type, X-TF-Platform, X-TF-App-Version',
+          },
+        });
+        const res = await app.fetch!(req as unknown as Parameters<NonNullable<typeof app.fetch>>[0], env, ctx);
+        expect(res.status).toBe(204);
+        expect(res.headers.get('Access-Control-Allow-Origin')).toBe(capOrigin);
+        expect(res.headers.get('Access-Control-Allow-Methods')).toBe('GET, POST, PUT, DELETE, OPTIONS');
+        expect(res.headers.get('Access-Control-Allow-Headers')).toContain('Authorization');
+        expect(res.headers.get('Access-Control-Allow-Headers')).toContain('X-TF-App-Version');
+      }
+    } finally {
+      harness.close();
+    }
+
+    // Stored session restore fails fast on timeout with maxRetries: 0 (never hangs 46s across 3 retries)
+    const prevStorage = (globalThis as { localStorage?: unknown }).localStorage;
+    const store = new Map<string, string>();
+    store.set(
+      'trade_frontier_session_v3',
+      JSON.stringify({
+        token: 'tok_boot_timeout_0123456789abcdef',
+        expiresAt: Date.now() + 60_000,
+        account: makeAccount('Nev'),
+      }),
+    );
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v); },
+      removeItem: (k: string) => { store.delete(k); },
+    };
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      const abortErr = new Error('The operation was aborted.');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    });
+    const sync = new TownSyncManager({
+      onAuthoritativeState: vi.fn(),
+      onRollback: vi.fn(),
+      onConnectionChange: vi.fn(),
+      onSessionExpired: vi.fn(),
+    });
+    try {
+      await expect(sync.tryRestoreStoredSession()).rejects.toMatchObject({
+        status: 0,
+        code: 'REQUEST_TIMEOUT',
+        isNetworkError: true,
+      });
+      // Strictly 1 attempt (maxRetries: 0) — never amplified into 3 hanging attempts on boot
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      fetchSpy.mockRestore();
+      sync.dispose();
+      if (prevStorage === undefined) {
+        delete (globalThis as { localStorage?: unknown }).localStorage;
+      } else {
+        (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
+      }
+    }
+  });
 });

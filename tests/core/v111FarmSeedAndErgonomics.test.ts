@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   BUILDING_CAPS_BY_TH_LEVEL,
   BUILDING_DEFINITIONS,
-  DEFAULT_STANDING_RECIPE_BY_WORKSHOP,
   applyElapsedTrueTime,
   buildRpgInventorySlots,
   calculateRpgInventorySlotCap,
@@ -22,7 +21,6 @@ import {
   plantAllFarmBeds,
   plantFarmBed,
   resolveActiveSeedForFarmPlot,
-  setFarmAutoReplant,
   type CharterBoardState,
   type EngineActionResult,
   type FarmBedState,
@@ -141,8 +139,7 @@ describe('v1.1.1 Farm Seed Pouch Regression & Ergonomics', () => {
     expect(state.seedPouch.SEED_CARROT).toBe(2);
     expect(state.seedPouch.SEED_WHEAT).toBe(8);
 
-    // Enable Auto-Replant & mark bed 0 ready while crate is empty (< 50% fill)
-    state = okState(setFarmAutoReplant(state, farmSlot.row, farmSlot.col, true));
+    // Mark bed 0 ready while crate is empty (< 50% fill) and legacy autoReplant: true is ignored
     state = {
       ...state,
       tiles: state.tiles.map((t) =>
@@ -165,10 +162,11 @@ describe('v1.1.1 Farm Seed Pouch Regression & Ergonomics', () => {
     expect(farmBubble?.kind).toBe('collect');
     expect(farmBubble?.resourceType).toBe('CARROT');
 
-    // One-tap harvest collects ready bed and auto-replants using remaining SEED_CARROT from seedPouch
+    // One-tap harvest collects ready bed and leaves bed empty (no Auto-Replant in v1.1.2)
     state = okState(harvestAllFarmBeds(state, farmSlot.row, farmSlot.col));
     const fHarvested = state.tiles.find((t) => t.building?.id === upgradedFarm.id)!.building!;
-    expect(fHarvested.cropBeds![0]?.seedId).toBe('SEED_CARROT');
+    expect(fHarvested.cropBeds![0]?.seedId).toBeNull();
+    expect(fHarvested.cropBeds![0]?.lastSeedId).toBe('SEED_CARROT');
     expect(fHarvested.cropBeds![0]?.elapsedSeconds).toBe(0);
     expect(state.inventory.CARROT ?? 0).toBeGreaterThanOrEqual(5);
   });
@@ -270,12 +268,7 @@ describe('v1.1.1 Farm Seed Pouch Regression & Ergonomics', () => {
     expect(generateCharterBoard(2026, 1, 5).orders.length).toBe(3);
   });
 
-  it('keeps core refinery standing defaults intact and max-cap TH10 catch-up <5 ms sim', () => {
-    expect(DEFAULT_STANDING_RECIPE_BY_WORKSHOP.SAWMILL).toBe('SAW_MILLED_LUMBER');
-    expect(DEFAULT_STANDING_RECIPE_BY_WORKSHOP.STONEMASON).toBe('CARVE_CUT_STONE');
-    expect(DEFAULT_STANDING_RECIPE_BY_WORKSHOP.LOOM).toBe('WEAVE_CLOTH');
-    expect(DEFAULT_STANDING_RECIPE_BY_WORKSHOP.WINDMILL).toBeUndefined();
-
+  it('strips legacy autoReplant & standingRecipeId on deserialize and keeps max-cap TH10 catch-up <5 ms sim', () => {
     let th10 = generateInitialTownState({ worldSeed: 42 });
     const exp10 = expandTownMapForLevel(th10, 10);
     th10 = { ...th10, ...exp10 };
@@ -336,16 +329,11 @@ describe('v1.1.1 Farm Seed Pouch Regression & Ergonomics', () => {
                   totalSeconds: 180,
                   lastSeedId: 'SEED_WHEAT' as const,
                 })),
-                autoReplant: true,
                 waterCurrent: 100,
               }
             : {}),
           ...(isWorkshopBuildingType(btype as keyof typeof BUILDING_CAPS_BY_TH_LEVEL)
             ? {
-                standingRecipeId:
-                  DEFAULT_STANDING_RECIPE_BY_WORKSHOP[
-                    btype as keyof typeof DEFAULT_STANDING_RECIPE_BY_WORKSHOP
-                  ] ?? null,
                 craftQueue: [],
               }
             : {}),

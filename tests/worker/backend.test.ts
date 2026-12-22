@@ -1208,13 +1208,14 @@ describe('v1.0 Homestead Economy — Cloudflare Worker + D1 Authoritative Backen
         })
       ).status,
     ).toBe(200);
-    // Advance 15m -> Eggs land automatically in coop crate without manual trough feeding
+    // Advance 15m -> Eggs + Chicken Meat land in coop crate in 1 batch without manual trough feeding
     ctx.advanceSeconds(900);
     const coopAfterRes = await ctx.request<TownSyncResponse>('GET', '/api/town', {
       token: user.token,
     });
     const coopAfter = coopAfterRes.data.state.tiles.find((t) => t.building?.id === coop.id)!.building!;
-    expect(getItemCount(coopAfter.storedItems, 'EGG')).toBe(4);
+    expect(getItemCount(coopAfter.storedItems, 'EGG')).toBe(8);
+    expect(getItemCount(coopAfter.storedItems, 'CHICKEN_MEAT')).toBe(2);
 
     // Assign worker to Windmill -> QUEUE_WORKSHOP ('FLOUR') -> CANCEL_WORKSHOP
     expect(
@@ -1258,6 +1259,24 @@ describe('v1.0 Homestead Economy — Cloudflare Worker + D1 Authoritative Backen
     expect(
       cMill.data.state.tiles.find((t) => t.building?.id === mill.id)!.building!.craftQueue,
     ).toEqual([]);
+
+    // Retired passive actions (`SET_FARM_AUTO_REPLANT`, `SET_WORKSHOP_STANDING_ORDER`) are rejected cleanly
+    expect(
+      (
+        await ctx.request('POST', '/api/town/action', {
+          token: user.token,
+          body: { type: 'SET_FARM_AUTO_REPLANT', row: mill.row, col: mill.col, enabled: true },
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await ctx.request('POST', '/api/town/action', {
+          token: user.token,
+          body: { type: 'SET_WORKSHOP_STANDING_ORDER', row: mill.row, col: mill.col, recipeId: 'MILL_FLOUR' },
+        })
+      ).status,
+    ).toBe(400);
 
     // MOVE_BUILDING, DEMOLISH_BUILDING, UPGRADE_BUILDING
     const moveSpot = findValidSpot(cMill.data.state, 'WINDMILL');
@@ -4276,5 +4295,63 @@ describe('v1.0 Homestead Economy — Cloudflare Worker + D1 Authoritative Backen
     expect(mayorsAfterAck.data.unreadSocialCount).toBe(0);
     expect(mayorsAfterAck.data.recentSocialActivity?.length).toBe(3);
     expect(mayorsAfterAck.data.recentSocialActivity?.every((e) => !e.isUnread)).toBe(true);
+  });
+
+  it('v1.1.2 executes atomic QUEUE_WORKSHOP fillQueue: true up to Lv.1 cap (6 slots) and stops cleanly when drained', async () => {
+    const ctx = await setupServer();
+    const dev = await registerMayor(ctx, 'Nev', 'devpass123');
+    const grant = await ctx.request<TownSyncResponse>('POST', '/api/town/dev', {
+      token: dev.token,
+      body: { grantMode: 'ADD', itemId: 'WHEAT', amount: 30, pantryRations: 100 },
+    });
+    expect(grant.status).toBe(200);
+    const spot = findValidSpot(grant.data.state, 'WINDMILL');
+    const placeRes = await ctx.request<TownSyncResponse>('POST', '/api/town/action', {
+      token: dev.token,
+      body: {
+        type: 'PLACE_BUILDING',
+        buildingType: 'WINDMILL',
+        microRow: spot.microRow,
+        microCol: spot.microCol,
+      } satisfies TownActionRequest,
+    });
+    expect(placeRes.status).toBe(200);
+    const doneRes = await ctx.request<TownSyncResponse>('POST', '/api/town/dev', {
+      token: dev.token,
+      body: { finishTimers: 'ALL' },
+    });
+    expect(doneRes.status).toBe(200);
+    const mill = doneRes.data.state.tiles.find((t) => t.building?.type === 'WINDMILL')!.building!;
+    const assignRes = await ctx.request<TownSyncResponse>('POST', '/api/town/action', {
+      token: dev.token,
+      body: { type: 'SET_WORKER', row: mill.row, col: mill.col, deltaWorkers: 1 },
+    });
+    expect(assignRes.status).toBe(200);
+
+    const wheatBefore = getItemCount(
+      (await ctx.request<TownSyncResponse>('GET', '/api/town', { token: dev.token })).data.state.inventory,
+      'WHEAT',
+    );
+    const fillRes = await ctx.request<TownSyncResponse>('POST', '/api/town/action', {
+      token: dev.token,
+      body: {
+        type: 'QUEUE_WORKSHOP',
+        row: mill.row,
+        col: mill.col,
+        recipeId: 'MILL_FLOUR',
+        fillQueue: true,
+      } satisfies TownActionRequest,
+    });
+    expect(fillRes.status).toBe(200);
+    const millQueued = fillRes.data.state.tiles.find((t) => t.building?.id === mill.id)!.building!;
+    expect(millQueued.craftQueue?.length).toBe(6);
+    expect(getItemCount(fillRes.data.state.inventory, 'WHEAT')).toBe(wheatBefore - 12);
+
+    // Advance 2 hours -> exactly 6 Flour crafted, then queue stays empty & idle (zero infinite standing orders!)
+    ctx.advanceSeconds(7_200);
+    const afterRes = await ctx.request<TownSyncResponse>('GET', '/api/town', { token: dev.token });
+    const millAfter = afterRes.data.state.tiles.find((t) => t.building?.id === mill.id)!.building!;
+    expect(millAfter.craftQueue?.length ?? 0).toBe(0);
+    expect(getItemCount(millAfter.storedItems, 'FLOUR')).toBe(6);
   });
 });

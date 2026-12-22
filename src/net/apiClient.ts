@@ -49,7 +49,7 @@ function detectClientPlatform(): 'android' | 'web' {
 
 export const PROD_API_BASE_URL = 'https://tf.senkrov.com/api';
 const SESSION_STORAGE_KEY = 'trade_frontier_session_v3';
-const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 8_000;
 
 export interface StoredSession {
   readonly token: string;
@@ -103,6 +103,9 @@ export function resolveApiBaseUrl(): string {
     ?.VITE_API_BASE_URL;
   if (typeof envUrl === 'string' && envUrl.trim().length > 0) {
     return envUrl.trim().replace(/\/+$/, '');
+  }
+  if (detectClientPlatform() === 'android') {
+    return PROD_API_BASE_URL;
   }
   if (typeof window !== 'undefined' && window.location) {
     const host = window.location.hostname.toLowerCase();
@@ -185,6 +188,7 @@ export class TradeFrontierApiClient {
       readonly body?: unknown;
       readonly auth?: boolean;
       readonly timeoutMs?: number;
+      readonly maxRetries?: number;
     } = {},
   ): Promise<T> {
     const useAuth = opts.auth ?? true;
@@ -203,7 +207,12 @@ export class TradeFrontierApiClient {
       bodyStr = JSON.stringify(opts.body);
     }
 
-    const maxRetries = method === 'GET' ? GET_RETRY_DELAYS_MS.length : 0;
+    const maxRetries =
+      opts.maxRetries !== undefined
+        ? Math.max(0, Math.min(GET_RETRY_DELAYS_MS.length, Math.floor(opts.maxRetries)))
+        : method === 'GET'
+          ? GET_RETRY_DELAYS_MS.length
+          : 0;
 
     for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
       const controller = new AbortController();
@@ -308,6 +317,7 @@ export class TradeFrontierApiClient {
     return this.requestJson<AuthResponse>('POST', '/auth/register', {
       body: payload,
       auth: false,
+      timeoutMs: 8_000,
     });
   }
 
@@ -315,15 +325,23 @@ export class TradeFrontierApiClient {
     return this.requestJson<AuthSessionResponse>('POST', '/auth/login', {
       body: payload,
       auth: false,
+      timeoutMs: 8_000,
     });
   }
 
   public logout(): Promise<AuthLogoutResponse> {
-    return this.requestJson<AuthLogoutResponse>('POST', '/auth/logout', { auth: true });
+    return this.requestJson<AuthLogoutResponse>('POST', '/auth/logout', {
+      auth: true,
+      timeoutMs: 8_000,
+    });
   }
 
   public me(): Promise<AuthMeResponse> {
-    return this.requestJson<AuthMeResponse>('GET', '/auth/me', { auth: true });
+    return this.requestJson<AuthMeResponse>('GET', '/auth/me', {
+      auth: true,
+      timeoutMs: 8_000,
+      maxRetries: 0,
+    });
   }
 
   public deleteAccount(confirmName: string): Promise<DeleteAccountResponse> {
@@ -335,8 +353,15 @@ export class TradeFrontierApiClient {
   }
 
   // Authoritative Town Sync & Actions
-  public syncTown(): Promise<TownSyncResponse> {
-    return this.requestJson<TownSyncResponse>('GET', '/town', { auth: true });
+  public syncTown(opts?: {
+    readonly timeoutMs?: number;
+    readonly maxRetries?: number;
+  }): Promise<TownSyncResponse> {
+    return this.requestJson<TownSyncResponse>('GET', '/town', {
+      auth: true,
+      timeoutMs: opts?.timeoutMs,
+      maxRetries: opts?.maxRetries,
+    });
   }
 
   public executeTownAction(action: TownActionRequest): Promise<TownSyncResponse> {
@@ -461,6 +486,9 @@ export class TradeFrontierApiClient {
     }
     if (this.baseUrl.startsWith('http://')) {
       return `ws://${this.baseUrl.slice('http://'.length)}/events/ws?${qs}`;
+    }
+    if (detectClientPlatform() === 'android') {
+      return `wss://tf.senkrov.com/api/events/ws?${qs}`;
     }
     if (typeof window !== 'undefined' && window.location) {
       const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';

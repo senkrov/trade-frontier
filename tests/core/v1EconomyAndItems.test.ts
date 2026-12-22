@@ -188,11 +188,11 @@ describe('v1.0 Gold-Free Homestead Economy — Mathematical Balance & Exploit In
     expect(getScaledWorkshopRecipe('SAW_MILLED_LUMBER', 5).craftSeconds).toBe(180);
     expect(haulerCarryUnitsForBuilding('WOOD_STORAGE', 10)).toBe(130);
 
-    // Fixed workshop queue slot grid matches max Lv.10 simultaneous slots and exact unlock levels
+    // Fixed workshop queue slot grid matches max Lv.10 simultaneous slots and exact unlock levels (`6 -> 12`)
     expect(WORKSHOP_MAX_QUEUE_SLOTS).toBe(workshopQueueCapacityForLevel(10));
-    expect(WORKSHOP_MAX_QUEUE_SLOTS).toBe(10);
+    expect(WORKSHOP_MAX_QUEUE_SLOTS).toBe(12);
     expect(
       Array.from({ length: WORKSHOP_MAX_QUEUE_SLOTS }, (_, idx) => workshopQueueSlotUnlockLevel(idx)),
-    ).toEqual([1, 1, 1, 1, 2, 3, 5, 7, 9, 10]);
+    ).toEqual([1, 1, 1, 1, 1, 1, 3, 5, 6, 7, 9, 10]);
   });
 });

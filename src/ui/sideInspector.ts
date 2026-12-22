@@ -30,7 +30,7 @@ import {
   canAffordTownCost,
   canFulfillCharterOrder,
   charterRemainingSeconds,
-  computePenHourlyYields,
+  computeFillWorkshopQueuePlan,
   countBuildingsOfType,
   countUsedRpgInventorySlots,
   cumulativeInvestmentForBuilding,
@@ -76,11 +76,10 @@ import {
   merchantRemainingDaylightSeconds,
   nextBuildingCapUnlock,
   primaryYieldPerCycleForLevel,
-  resolveActiveSeedForFarmPlot,
   rimOutputPerCycleForLevel,
   rimProductionCycleSeconds,
   rpgInventorySlotCapForTownHall,
-  seedWaterCost,
+  secondaryYieldPerTriggerForLevel,
   shortUpgradeBenefitLabel,
   storageMaterialBonusForBuilding,
   subtractItemBag,
@@ -149,24 +148,22 @@ export interface SideInspectorCallbacks {
   readonly onOpenUpgrade?: (buildingId: string, row: number, col: number) => void;
   readonly onMoveBuilding: (buildingId: string) => void;
   readonly onDemolishBuilding: (row: number, col: number) => void;
-  readonly onPlantFarmBed: (row: number, col: number, bedIndex: number, seedId: SeedItemId) => void;
   readonly onOpenSeedPicker?: (
     buildingId: string,
     row: number,
     col: number,
     bedIndex: number,
+    initialPlantAll?: boolean,
   ) => void;
-  readonly onPlantAllEmptyBeds?: (row: number, col: number, seedId: SeedItemId) => void;
   readonly onHarvestAllFarmBeds?: (row: number, col: number) => void;
-  readonly onToggleFarmAutoReplant?: (row: number, col: number, enabled: boolean) => void;
   readonly onUprootFarmBed: (row: number, col: number, bedIndex: number) => void;
-  readonly onQueueWorkshop: (row: number, col: number, recipeId: WorkshopRecipeId) => void;
-  readonly onCancelWorkshop: (row: number, col: number, queueIndex: number, slotId?: string) => void;
-  readonly onSetWorkshopStandingOrder?: (
+  readonly onQueueWorkshop: (
     row: number,
     col: number,
-    recipeId: WorkshopRecipeId | null,
+    recipeId: WorkshopRecipeId,
+    fillQueue?: boolean,
   ) => void;
+  readonly onCancelWorkshop: (row: number, col: number, queueIndex: number, slotId?: string) => void;
   readonly onRemovePath: (microRow: number, microCol: number) => void;
   readonly onTradeWithMerchant: (offerId: string) => void;
   readonly onClaimCharterOrder?: (orderId: string) => void;
@@ -238,7 +235,6 @@ export class SideInspector {
   private demolishArmedId: string | null = null;
   private cancelActiveCraftArmedKey: string | null = null;
   private uprootArmedKey: string | null = null;
-  private selectedSeedByFarmId = new Map<string, SeedItemId>();
   private lastSkipPageAtMs = 0;
   private swapTimer: ReturnType<typeof setTimeout> | null = null;
   private pending: {
@@ -408,17 +404,6 @@ export class SideInspector {
       return false;
     }
     return window.matchMedia('(min-width: 961px) and (min-height: 540px)').matches;
-  }
-
-  public isMobileTouchFarmMode(): boolean {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-      return false;
-    }
-    return window.matchMedia('(pointer: coarse)').matches || !this.isDesktopFloatingMode();
-  }
-
-  public getSelectedSeedForFarm(buildingId: string): SeedItemId | null {
-    return this.selectedSeedByFarmId.get(buildingId) ?? null;
   }
 
   public get occludedRightEdge(): number {
@@ -709,14 +694,6 @@ export class SideInspector {
     const act = actBtn.dataset.act;
 
     switch (act) {
-      case 'select-farm-seed': {
-        const seedId = actBtn.dataset.seed as SeedItemId | undefined;
-        if (seedId && this.ctx.id) {
-          this.selectedSeedByFarmId.set(this.ctx.id, seedId);
-          this.rerenderCurrent();
-        }
-        return;
-      }
       case 'open-seed-picker': {
         this.uprootArmedKey = null;
         const bedIndex = Number(actBtn.dataset.bed);
@@ -819,16 +796,6 @@ export class SideInspector {
         }
         return;
       }
-      case 'plant-bed': {
-        this.uprootArmedKey = null;
-        const bedIndex = Number(actBtn.dataset.bed);
-        const seedId = actBtn.dataset.seed as SeedItemId | undefined;
-        if (Number.isInteger(bedIndex) && seedId) {
-          this.selectedSeedByFarmId.set(this.ctx.id, seedId);
-          this.callbacks.onPlantFarmBed(this.ctx.row, this.ctx.col, bedIndex, seedId);
-        }
-        return;
-      }
       case 'uproot-bed': {
         const bedIndex = Number(actBtn.dataset.bed);
         if (!Number.isInteger(bedIndex)) return;
@@ -843,27 +810,15 @@ export class SideInspector {
         return;
       }
       case 'plant-all-empty': {
-        const seedId = actBtn.dataset.seed as SeedItemId | undefined;
-        if (!seedId) return;
-        if (this.callbacks.onPlantAllEmptyBeds) {
-          this.callbacks.onPlantAllEmptyBeds(this.ctx.row, this.ctx.col, seedId);
-        } else if (this.lastRenderArgs) {
-          const b = getBuildingById(this.lastRenderArgs.state, this.ctx.id);
-          if (!b) return;
-          const beds = expandFarmBedsForLevel(b.cropBeds, b.level);
-          const wMax = farmMaxWaterForLevel(b.level);
-          let waterLeft = Math.min(wMax, b.waterCurrent ?? wMax);
-          const wCost = seedWaterCost(seedId);
-          let remaining = getSeedCount(this.lastRenderArgs.state.seedPouch, seedId);
-          for (const bed of beds) {
-            if (remaining <= 0 || waterLeft < wCost) break;
-            if (!bed.seedId) {
-              this.callbacks.onPlantFarmBed(this.ctx.row, this.ctx.col, bed.bedIndex, seedId);
-              remaining -= 1;
-              waterLeft -= wCost;
-            }
-          }
-        }
+        this.uprootArmedKey = null;
+        const bedIndex = Number(actBtn.dataset.bed ?? 0);
+        this.callbacks.onOpenSeedPicker?.(
+          this.ctx.id,
+          this.ctx.row,
+          this.ctx.col,
+          Number.isInteger(bedIndex) ? bedIndex : 0,
+          true,
+        );
         return;
       }
       case 'open-cart': {
@@ -874,17 +829,6 @@ export class SideInspector {
         this.callbacks.onHarvestAllFarmBeds?.(this.ctx.row, this.ctx.col);
         return;
       }
-      case 'toggle-auto-replant': {
-        const nextVal = actBtn.dataset.next === '1';
-        this.callbacks.onToggleFarmAutoReplant?.(this.ctx.row, this.ctx.col, nextVal);
-        return;
-      }
-      case 'set-standing-order': {
-        const rawRid = actBtn.dataset.rid ?? '';
-        const rid = rawRid.length > 0 ? (rawRid as WorkshopRecipeId) : null;
-        this.callbacks.onSetWorkshopStandingOrder?.(this.ctx.row, this.ctx.col, rid);
-        return;
-      }
       case 'claim-charter': {
         const orderId = actBtn.dataset.oid;
         if (orderId) this.callbacks.onClaimCharterOrder?.(orderId);
@@ -892,7 +836,12 @@ export class SideInspector {
       }
       case 'queue-craft': {
         const rid = actBtn.dataset.rid as WorkshopRecipeId | undefined;
-        if (rid) this.callbacks.onQueueWorkshop(this.ctx.row, this.ctx.col, rid);
+        if (rid) this.callbacks.onQueueWorkshop(this.ctx.row, this.ctx.col, rid, false);
+        return;
+      }
+      case 'fill-queue-craft': {
+        const rid = actBtn.dataset.rid as WorkshopRecipeId | undefined;
+        if (rid) this.callbacks.onQueueWorkshop(this.ctx.row, this.ctx.col, rid, true);
         return;
       }
       case 'cancel-craft': {
@@ -1816,45 +1765,31 @@ export class SideInspector {
 
     const thLv = getTownHallLevel(state);
     const ownedSeeds = getUnlockedOwnedSeeds(state.seedPouch, thLv);
-    const selectedSeed = resolveActiveSeedForFarmPlot(
-      state.seedPouch,
-      thLv,
-      beds,
-      this.selectedSeedByFarmId.get(b.id) ?? null,
-    );
-    if (selectedSeed) {
-      this.selectedSeedByFarmId.set(b.id, selectedSeed);
-    } else {
-      this.selectedSeedByFarmId.delete(b.id);
-    }
-    const mobileTouchMode = this.isMobileTouchFarmMode();
 
     const seedsHtml =
       ownedSeeds.length > 0
-        ? `<div class="insp-farm-seeds-row ui-no-scrollbar scroll-fade-x" role="group" aria-label="Select seed">${ownedSeeds
+        ? `<div class="insp-farm-seeds-row ui-no-scrollbar scroll-fade-x" role="group" aria-label="Owned seeds">${ownedSeeds
             .map((sid) => {
               const sDef = SEED_DEFINITIONS[sid];
               const cDef = ITEM_DEFINITIONS[sDef.cropId];
               const qty = getSeedCount(state.seedPouch, sid);
-              const isSelected = sid === selectedSeed;
-              return `<button type="button" class="insp-farm-seed-token is-selectable ${isSelected ? 'is-selected' : ''}" data-act="select-farm-seed" data-seed="${sid}" aria-pressed="${isSelected}" title="Select ${esc(cDef.displayName)} (${fmtNum(qty)} in Seed Pouch)">${icon(itemIconFor(sDef.cropId))}<strong>${fmtNum(qty)}</strong></button>`;
+              return `<span class="insp-farm-seed-token" title="${esc(cDef.displayName)} (${fmtNum(qty)} in Seed Pouch)">${icon(itemIconFor(sDef.cropId))}<strong>${fmtNum(qty)}</strong></span>`;
             })
             .join('')}</div>`
         : state.travelingMerchant
           ? `<button type="button" class="insp-btn insp-btn-ghost insp-xs-btn" data-act="open-cart">${icon('cart')}Seed Wagon</button>`
           : `<span class="insp-farm-seeds-empty">No seeds in Seed Pouch</span>`;
 
+    const firstEmptyBed = beds.find((bed) => bed.seedId === null);
     const emptyCount = beds.filter((bed) => bed.seedId === null).length;
     const readyCount = beds.filter(
       (bed) => bed.seedId !== null && bed.totalSeconds > 0 && bed.elapsedSeconds + 1e-7 >= bed.totalSeconds,
     ).length;
     const hasCrateItems = buildingStoredUnits(b) > 0 || Object.keys(b.storedSeeds ?? {}).length > 0;
-    const autoReplantOn = Boolean(b.autoReplant);
     const farmToolsHtml = `
       <div class="insp-care-actions" style="margin-bottom:6px;gap:4px;flex-wrap:wrap;">
-        <button type="button" class="insp-btn insp-btn-primary insp-xs-btn" data-act="plant-all-empty" data-seed="${selectedSeed ?? ''}" ${!hasFarmer || emptyCount === 0 || !selectedSeed ? 'disabled' : ''}>Plant All${selectedSeed ? ` (${esc(ITEM_DEFINITIONS[SEED_DEFINITIONS[selectedSeed].cropId].displayName)})` : ''}</button>
+        <button type="button" class="insp-btn insp-btn-primary insp-xs-btn" data-act="plant-all-empty" data-bed="${firstEmptyBed?.bedIndex ?? 0}" ${!hasFarmer || emptyCount === 0 ? 'disabled' : ''}>${icon('seed')}<span>Plant All${emptyCount > 0 ? ` (${emptyCount})` : ''}</span></button>
         <button type="button" class="insp-btn insp-btn-confirm insp-xs-btn" data-act="harvest-all-farm" ${readyCount === 0 && !hasCrateItems ? 'disabled' : ''}>Harvest All</button>
-        <button type="button" class="insp-btn ${autoReplantOn ? 'insp-btn-confirm' : 'insp-btn-ghost'} insp-xs-btn" data-act="toggle-auto-replant" data-next="${autoReplantOn ? '0' : '1'}" aria-pressed="${autoReplantOn}">Auto-Replant: ${autoReplantOn ? 'On' : 'Off'}</button>
       </div>`;
 
     return `
@@ -1890,7 +1825,7 @@ export class SideInspector {
             <span class="insp-pane-count">${beds.length} Plots</span>
           </div>
           ${farmToolsHtml}
-          ${this.renderFarmBedsList(state, b, selectedSeed, mobileTouchMode)}
+          ${this.renderFarmBedsList(state, b)}
         </div>
       </div>`;
   }
@@ -1898,8 +1833,6 @@ export class SideInspector {
   private renderFarmBedsList(
     state: TownState,
     b: PlacedBuilding,
-    selectedSeed: SeedItemId | null,
-    mobileTouchMode: boolean,
   ): string {
     const beds = expandFarmBedsForLevel(b.cropBeds, b.level);
     const hasFarmer = b.assignedWorkers > 0;
@@ -1911,9 +1844,6 @@ export class SideInspector {
           ? buildingProductionSpeedMultiplier(b)
           : 1;
     const bedRate = hasFarmer ? baseSpeedMult * hungerMult : 1;
-    const selCropName = selectedSeed
-      ? ITEM_DEFINITIONS[SEED_DEFINITIONS[selectedSeed].cropId].displayName
-      : null;
 
     const pills = beds
       .map((bed) => {
@@ -1941,20 +1871,6 @@ export class SideInspector {
                 ${uprootArmed ? 'Uproot?' : icon('trash')}
               </button>
             </div>`;
-        }
-
-        // On mobile/touch inside the Farm Plot menu, tapping an empty bed plants the selected seed
-        // directly in 1 tap so players can mix crops effortlessly without a secondary modal detour.
-        const directPlant = mobileTouchMode && hasFarmer && selectedSeed !== null;
-        if (directPlant) {
-          return `
-            <button type="button" class="farm-bed-pill is-empty" data-act="plant-bed" data-bed="${bed.bedIndex}" data-seed="${selectedSeed}">
-              <span class="farm-bed-ico is-empty">${icon(itemIconFor(SEED_DEFINITIONS[selectedSeed].cropId))}</span>
-              <span class="farm-bed-main">
-                <strong class="farm-bed-title">Bed #${bed.bedIndex + 1}</strong>
-                <span class="farm-bed-sub">Tap to plant ${esc(selCropName!)}</span>
-              </span>
-            </button>`;
         }
 
         return `
@@ -1990,28 +1906,27 @@ export class SideInspector {
     const hasWorker = b.assignedWorkers > 0;
     const primaryQty = primaryYieldPerCycleForLevel(species, b.level);
     const primaryName = ITEM_DEFINITIONS[spec.primaryYieldItem].displayName;
-    const hourly = computePenHourlyYields(species, b.level);
-    const storageFull = isBuildingStorageFull(b);
-    const cyclePct =
-      spec.cycleSeconds > 0
+    const secItem = spec.secondaryYieldItem;
+    const secQty = secItem && spec.secondaryEveryCycles > 0 ? secondaryYieldPerTriggerForLevel(species, b.level) : 0;
+    const readyToCollect = buildingStoredUnits(b) > 0;
+    const cyclePct = readyToCollect
+      ? 100
+      : spec.cycleSeconds > 0
         ? Math.min(100, Math.max(0, (pen.cycleSecondsElapsed / spec.cycleSeconds) * 100))
         : 0;
-    const remSec = hasWorker
-      ? roundCountdownSeconds(Math.max(0, (spec.cycleSeconds - pen.cycleSecondsElapsed) / hungerMult))
-      : 0;
-    const statusLabel = !hasWorker
-      ? `Assign ${def.workerRoleTitle} to tend`
-      : storageFull
-        ? 'Crate full — Collect or wait for Hauler'
-        : `${primaryName} ×${primaryQty} · ${formatCountdownSeconds(remSec)} left`;
-    const hourlyParts = [
-      `${Math.round(hourly.primaryPerHour * hungerMult)} ${primaryName}/hr`,
-    ];
-    if (hourly.secondaryItem && hourly.secondaryPerHour > 0) {
-      hourlyParts.push(
-        `+${hourly.secondaryPerHour.toFixed(1).replace(/\.0$/, '')} ${ITEM_DEFINITIONS[hourly.secondaryItem].displayName}/hr`,
-      );
+    const remSec =
+      hasWorker && !readyToCollect
+        ? roundCountdownSeconds(Math.max(0, (spec.cycleSeconds - pen.cycleSecondsElapsed) / hungerMult))
+        : 0;
+    const batchParts = [`+${primaryQty} ${primaryName}`];
+    if (secItem && secQty > 0) {
+      batchParts.push(`+${secQty} ${ITEM_DEFINITIONS[secItem].displayName}`);
     }
+    const statusLabel = readyToCollect
+      ? 'Ready to Collect — paused until collected'
+      : !hasWorker
+        ? `Assign ${def.workerRoleTitle} to tend`
+        : `${batchParts.join(' · ')} · ${formatCountdownSeconds(remSec)} left`;
 
     return `
       ${head}
@@ -2022,11 +1937,11 @@ export class SideInspector {
           <div class="insp-left-middle-stack">
             <div class="tf-split-pane insp-care-pane">
               <div class="insp-pane-head">
-                <span>Pasture Grazing</span>
+                <span>${readyToCollect ? 'Batch Ready' : 'Pasture Grazing'}</span>
                 <span class="insp-pane-count">${herdCount} ${esc(spec.pluralName)}</span>
               </div>
               <div class="insp-progress insp-trough-prog"><span style="width:${cyclePct.toFixed(1)}%"></span></div>
-              <div class="insp-farm-summary-note ${!hasWorker || storageFull ? 'is-warn' : ''}">${esc(statusLabel)}</div>
+              <div class="insp-farm-summary-note ${!hasWorker || readyToCollect ? 'is-warn' : ''}">${esc(statusLabel)}</div>
             </div>
           </div>
           ${this.renderCollectZone(state, b)}
@@ -2038,15 +1953,15 @@ export class SideInspector {
           </div>
           <div class="insp-summary-row">
             ${icon(buildingIconFor(b.type))}
-            <span>Hourly Yield</span>
-            <strong>${esc(hourlyParts.join(' · '))}</strong>
+            <span>Batch Yield</span>
+            <strong>${esc(batchParts.join(' · '))}</strong>
           </div>
           <div class="insp-summary-row">
             ${icon('clock')}
-            <span>Cycle Time</span>
+            <span>Batch Time</span>
             <strong>${esc(formatDurationCompact(spec.cycleSeconds))}</strong>
           </div>
-          <div class="insp-farm-summary-note">Free-grazing herd — no trough refills or breeding needed. Upgrade ${esc(def.displayName)} to grow your herd and output.</div>
+          <div class="insp-farm-summary-note">Produces 1 batch, then pauses until you collect. Free-grazing herd — no trough refills or breeding needed.</div>
         </div>
       </div>`;
   }
@@ -2156,7 +2071,7 @@ export class SideInspector {
         const lockedByBldg = b.level < scaled.unlockBuildingLevel;
         const locked = lockedByTh || lockedByBldg;
         const outDef = ITEM_DEFINITIONS[scaled.outputItem];
-        const canPay = Object.entries(scaled.inputs).every(
+        const canPay = Object.entries(raw.inputs).every(
           ([k, qty]) => getItemCount(state.inventory, k as StorableItemId) >= (qty ?? 0),
         );
         const inputChips = Object.entries(scaled.inputs)
@@ -2183,6 +2098,11 @@ export class SideInspector {
         const lockText = lockedByTh
           ? `TH Lv.${reqTh}`
           : `Lv.${scaled.unlockBuildingLevel}`;
+        const fillPlan =
+          !locked && hasWorker && !queueFull && canPay
+            ? computeFillWorkshopQueuePlan(state, b, raw.id)
+            : { slots: 0, totalOutputQty: 0, totalCraftSeconds: 0 };
+        const fillLabel = fillPlan.slots > 1 ? `Fill (${fillPlan.slots})` : 'Max';
         return `
           <div class="insp-recipe-row ${locked ? 'is-locked' : ''}">
             <div class="insp-recipe-info">
@@ -2193,30 +2113,19 @@ export class SideInspector {
               </div>
               <div class="insp-cost-row">${inputChips}</div>
             </div>
-            <button type="button" class="insp-btn insp-btn-primary insp-xs-btn insp-recipe-btn" data-act="queue-craft" data-rid="${scaled.id}" ${locked || !hasWorker || queueFull || !canPay ? 'disabled' : ''}>
-              ${locked ? esc(lockText) : queueFull ? 'Full' : 'Craft'}
-            </button>
+            <div class="insp-recipe-actions">
+              <button type="button" class="insp-btn insp-btn-primary insp-xs-btn insp-recipe-btn" data-act="queue-craft" data-rid="${scaled.id}" ${locked || !hasWorker || queueFull || !canPay ? 'disabled' : ''}>
+                ${locked ? esc(lockText) : queueFull ? 'Full' : '+1'}
+              </button>
+              ${
+                locked || queueFull
+                  ? ''
+                  : `<button type="button" class="insp-btn insp-btn-confirm insp-xs-btn insp-recipe-fill-btn" data-act="fill-queue-craft" data-rid="${scaled.id}" ${!hasWorker || fillPlan.slots < 1 ? 'disabled' : ''} title="Fill open queue slots with ${esc(outDef.displayName)}">${fillLabel}</button>`
+              }
+            </div>
           </div>`;
       })
       .join('');
-
-    const standingRid = b.standingRecipeId ?? null;
-    const standingLabel = standingRid
-      ? ITEM_DEFINITIONS[WORKSHOP_RECIPES[standingRid].outputItem].displayName
-      : 'Off';
-    const standingChipsHtml = [
-      `<button type="button" class="insp-btn ${standingRid === null ? 'insp-btn-confirm' : 'insp-btn-ghost'} insp-xs-btn" data-act="set-standing-order" data-rid="">Off</button>`,
-      ...recipes
-        .filter(
-          (r) =>
-            thLv >= Math.max(r.unlockTownHallLevel, ITEM_DEFINITIONS[r.outputItem].unlockTownHallLevel) &&
-            b.level >= r.unlockBuildingLevel,
-        )
-        .map((r) => {
-          const active = standingRid === r.id;
-          return `<button type="button" class="insp-btn ${active ? 'insp-btn-confirm' : 'insp-btn-ghost'} insp-xs-btn" data-act="set-standing-order" data-rid="${r.id}">${esc(ITEM_DEFINITIONS[r.outputItem].displayName)}</button>`;
-        }),
-    ].join('');
 
     return `
       ${head}
@@ -2231,12 +2140,6 @@ export class SideInspector {
                 <span class="insp-q-head-meta">${queueStatusHtml}<span class="insp-pane-count">${qLen} / ${qCap}</span></span>
               </div>
               ${queueBodyHtml}
-              <div class="insp-kv-divider" aria-hidden="true"></div>
-              <div class="insp-pane-head">
-                <span>Auto-Maintain</span>
-                <span class="insp-pane-count">${esc(standingLabel)}</span>
-              </div>
-              <div class="insp-care-actions" style="flex-wrap:wrap;gap:4px;">${standingChipsHtml}</div>
             </div>
           </div>
           ${this.renderCollectZone(state, b)}

@@ -302,9 +302,9 @@ describe('Wave 1 Core Architecture & Balance Regression Suite (saveVersion: 5, P
     expect(ITEM_DEFINITIONS.FLOUR.unlockTownHallLevel).toBe(1);
     expect(WORKSHOP_RECIPES.MILL_FLOUR.unlockTownHallLevel).toBe(1);
 
-    expect(LIVESTOCK_SPECS.SHEEP.primaryYieldPerMemberBase).toBe(2);
+    expect(LIVESTOCK_SPECS.SHEEP.primaryYieldPerMemberBase).toBe(3);
     expect(LIVESTOCK_SPECS.PIG.primaryYieldItem).toBe('PORK');
-    expect(LIVESTOCK_SPECS.PIG.primaryYieldPerMemberBase).toBe(3);
+    expect(LIVESTOCK_SPECS.PIG.primaryYieldPerMemberBase).toBe(5);
 
     expect(ITEM_DEFINITIONS.CHEESE.pantryRations).toBe(25);
     const bakeryOrder = [

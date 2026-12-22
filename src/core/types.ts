@@ -328,8 +328,6 @@ export interface PlacedBuilding {
   readonly workerArrived?: boolean;
   /** Open-air plantable crop beds (`FARM_PLOT` only: 2..11 beds across Lv.1..10). */
   readonly cropBeds?: readonly FarmBedState[];
-  /** When enabled on a `FARM_PLOT`, harvested beds automatically replant `lastSeedId` from `seedPouch`. */
-  readonly autoReplant?: boolean;
   /** Local Farm Plot water barrel supply (`0..farmMaxWaterForLevel(level)`). */
   readonly waterCurrent?: number;
   /** Authoritative active bucket-fetching trip between `FARM_PLOT` and `TOWN_WELL`. */
@@ -338,8 +336,6 @@ export interface PlacedBuilding {
   readonly livestock?: LivestockPenState | null;
   /** Unified recipe queue across all 7 workshops (`WINDMILL`, `BAKERY`, `SMOKEHOUSE`, `DAIRY`, `LOOM`, `SAWMILL`, `STONEMASON`). */
   readonly craftQueue?: readonly CraftQueueSlot[];
-  /** Optional auto-maintain recipe executed automatically when `craftQueue` is empty and destination room allows. */
-  readonly standingRecipeId?: WorkshopRecipeId | null;
   /** Authoritative weight-based active hauling trip (`WOOD_STORAGE`, `STONE_STORAGE`, `GRANARY_BARN`). */
   readonly haulerTrip?: HaulerTripState | null;
 }

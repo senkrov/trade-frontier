@@ -171,9 +171,11 @@ describe('v1.0 Expanding Multi-Bed Farm Plots & Zero-Gold 4-Species Livestock Li
     state = tick.ok ? tick.newState : state;
 
     coop = state.tiles.find((t) => t.building?.type === 'CHICKEN_COOP')!;
-    expect(getItemCount(coop.building!.storedItems, 'EGG')).toBe(12);
+    // Option A: even after 45m, pen produces exactly 1 batch (8 EGG + 2 CHICKEN_MEAT) and pauses at 0 until player collects
+    expect(getItemCount(coop.building!.storedItems, 'EGG')).toBe(8);
     expect(getItemCount(coop.building!.storedItems, 'CHICKEN_MEAT')).toBe(2);
-    expect(coop.building!.livestock!.yieldCycleCounter).toBe(3);
+    expect(coop.building!.livestock!.yieldCycleCounter).toBe(1);
+    expect(coop.building!.livestock!.cycleSecondsElapsed).toBe(0);
   });
 
   it('unlocks a 2nd employee slot at Lv.5 on Farm Plots, Logging Camps, and Stone Quarries for +50% speed with persistence, non-stalling arrival, and clean excess reconciliation', () => {

@@ -649,9 +649,9 @@ describe('Trade Frontier v1.0 — Gold-Free & XP-Free TH1 -> TH10 Progression & 
     expect(2 * ITEM_DEFINITIONS.GRAND_FEAST.pantryRations).toBeGreaterThan(feastInputRations);
     expect(grandFeastRecipe.outputQty).toBeGreaterThanOrEqual(2);
 
-    // 2. Breeding-free PIG Pen produces steady ongoing Pork every 30m!
+    // 2. Breeding-free PIG Pen produces generous single-batch Pork (5×herd per 30m check-in)!
     expect(LIVESTOCK_SPECS.PIG.primaryYieldItem).toBe('PORK');
-    expect(LIVESTOCK_SPECS.PIG.primaryYieldPerMemberBase).toBe(3);
+    expect(LIVESTOCK_SPECS.PIG.primaryYieldPerMemberBase).toBe(5);
 
     // 3. Exact TH2..TH10 Charter costs & trimmed same-tier bottlenecks
     expect(TOWN_HALL_UPGRADE_COSTS[4]?.items).toEqual({

@@ -53,11 +53,9 @@ import {
   type LivestockPenState,
 } from './livestock';
 import {
-  DEFAULT_STANDING_RECIPE_BY_WORKSHOP,
   WORKSHOP_RECIPES,
   isValidWorkshopRecipeId,
   type WorkshopBuildingType,
-  type WorkshopRecipeId,
 } from './recipes';
 import { ensureTownWellPresent, reconcileExcessAssignedWorkers } from './simulation';
 import { normalizeCycleSeconds } from './worldClock';
@@ -206,6 +204,7 @@ function parseFarmBeds(raw: unknown, level: number): readonly FarmBedState[] {
 function parseLivestockPen(
   raw: unknown,
   fallbackSpecies: LivestockPenState['species'],
+  hasStoredOutput = false,
 ): {
   readonly pen: LivestockPenState;
   readonly refundedWheat: number;
@@ -221,8 +220,9 @@ function parseLivestockPen(
   const hasNewTimer =
     typeof raw.yieldCycleCounter === 'number' ||
     typeof raw.cycleSecondsElapsed === 'number';
+  // v1.1.2 Option A: pens already holding output pause cleanly at 0 (Ready to Collect)
   const cycleSecondsElapsed =
-    hasNewTimer && isFiniteNonNeg(raw.cycleSecondsElapsed)
+    !hasStoredOutput && hasNewTimer && isFiniteNonNeg(raw.cycleSecondsElapsed)
       ? Math.min(spec.cycleSeconds, raw.cycleSecondsElapsed)
       : 0;
   const yieldCycleCounter =
@@ -593,31 +593,13 @@ export function parseV5TownStateRecord(
         rawStoredItems = stripped;
       }
 
+      const parsedStoredItems = parseItemBag(rawStoredItems);
       const parsedLivestock =
         isLivestockBuildingType(type) && species
-          ? parseLivestockPen(rb.livestock, species)
+          ? parseLivestockPen(rb.livestock, species, computeBagUnitCount(parsedStoredItems) > 0)
           : null;
       if (parsedLivestock && parsedLivestock.refundedWheat > 0) {
         refundedLegacyFeedWheat += parsedLivestock.refundedWheat;
-      }
-
-      let standingRecipeId: WorkshopRecipeId | null | undefined;
-      if (parsedQueue) {
-        if (rb.standingRecipeId === null) {
-          standingRecipeId = null;
-        } else if (
-          isValidWorkshopRecipeId(rb.standingRecipeId) &&
-          WORKSHOP_RECIPES[rb.standingRecipeId].workshop === (type as WorkshopBuildingType)
-        ) {
-          standingRecipeId = rb.standingRecipeId;
-        } else if (
-          rb.standingRecipeId === undefined &&
-          (opts?.isLegacyV6 || opts?.isLegacyV5 || opts?.isLegacyV4)
-        ) {
-          standingRecipeId = DEFAULT_STANDING_RECIPE_BY_WORKSHOP[type as WorkshopBuildingType] ?? null;
-        } else {
-          standingRecipeId = DEFAULT_STANDING_RECIPE_BY_WORKSHOP[type as WorkshopBuildingType] ?? null;
-        }
       }
 
       building = {
@@ -631,7 +613,7 @@ export function parseV5TownStateRecord(
         productionProgress: isFiniteNonNeg(rb.productionProgress)
           ? Math.min(1, rb.productionProgress)
           : 0,
-        storedItems: parseItemBag(rawStoredItems),
+        storedItems: parsedStoredItems,
         ...(Object.keys(parsedStoredSeeds).length > 0
           ? { storedSeeds: parsedStoredSeeds }
           : {}),
@@ -660,18 +642,12 @@ export function parseV5TownStateRecord(
         ...(type === 'FARM_PLOT'
           ? {
               cropBeds: parseFarmBeds(rb.cropBeds, level),
-              ...(typeof rb.autoReplant === 'boolean' ? { autoReplant: rb.autoReplant } : {}),
               waterCurrent: farmWaterCurrent,
               waterTrip: parseWaterFetchTrip(rb.waterTrip, assignedWorkers),
             }
           : {}),
         ...(parsedLivestock ? { livestock: parsedLivestock.pen } : {}),
-        ...(parsedQueue
-          ? {
-              craftQueue: parsedQueue.slots,
-              ...(standingRecipeId !== undefined ? { standingRecipeId } : {}),
-            }
-          : {}),
+        ...(parsedQueue ? { craftQueue: parsedQueue.slots } : {}),
         ...(isStorageBuildingType(type) ? { haulerTrip: parseHaulerTrip(rb.haulerTrip) } : {}),
       };
     }

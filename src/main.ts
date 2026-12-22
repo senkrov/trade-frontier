@@ -88,10 +88,7 @@ import {
   refreshTravelingMerchantDev,
   removeTileItem,
   requestableItemDisplayName,
-  resolveActiveSeedForFarmPlot,
-  setFarmAutoReplant,
   setTownHallLevelDev,
-  setWorkshopStandingOrder,
   snapRoadCoord,
   startObstacleClear,
   startPondFill,
@@ -372,8 +369,6 @@ function hasSameVisualLayout(a: TownState, b: TownState): boolean {
     }
     if (
       (ba.waterCurrent ?? -1) !== (bb.waterCurrent ?? -1) ||
-      Boolean(ba.autoReplant) !== Boolean(bb.autoReplant) ||
-      (ba.standingRecipeId ?? null) !== (bb.standingRecipeId ?? null) ||
       (ba.livestock?.yieldCycleCounter ?? -1) !== (bb.livestock?.yieldCycleCounter ?? -1)
     ) {
       return false;
@@ -499,20 +494,22 @@ function applyLocalOptimisticAction(
       return plantAllFarmBeds(state, action.row, action.col, action.seedId);
     case 'HARVEST_ALL_FARM_BEDS':
       return harvestAllFarmBeds(state, action.row, action.col);
-    case 'SET_FARM_AUTO_REPLANT':
-      return setFarmAutoReplant(state, action.row, action.col, action.enabled);
     case 'UPROOT_FARM_BED':
       return uprootFarmBed(state, action.row, action.col, action.bedIndex);
     case 'COMPOST_ITEM':
       return compostInventoryItem(state, action.itemId, action.quantity);
     case 'DISCARD_SEED':
       return discardSeedItem(state, action.seedId, action.quantity);
-    case 'SET_WORKSHOP_STANDING_ORDER':
-      return setWorkshopStandingOrder(state, action.row, action.col, action.recipeId);
     case 'CLAIM_CHARTER_ORDER':
       return executeCharterOrder(state, action.orderId);
     case 'QUEUE_WORKSHOP':
-      return queueWorkshopRecipe(state, action.row, action.col, action.recipeId);
+      return queueWorkshopRecipe(
+        state,
+        action.row,
+        action.col,
+        action.recipeId,
+        action.fillQueue ? { fillQueue: true } : undefined,
+      );
     case 'CANCEL_WORKSHOP':
       return cancelWorkshopRecipe(
         state,
@@ -695,8 +692,6 @@ async function bootstrap(): Promise<void> {
         return;
       case 'COMPOST_ITEM':
       case 'DISCARD_SEED':
-      case 'SET_FARM_AUTO_REPLANT':
-      case 'SET_WORKSHOP_STANDING_ORDER':
         audio.playSfx('ui_tap');
         return;
       case 'PLANT_ALL_FARM_BEDS':
@@ -1926,47 +1921,12 @@ async function bootstrap(): Promise<void> {
     onFinishPathMode: () => clearPlacementModes(),
     onCollectBubble: (target) => handleCollectBubble(target),
     onAssignWorkerBubble: (target) => handleAssignWorkerBubble(target),
-    onPlantBubble: (target: PlantBubbleTarget, pointerType?: string) => {
+    onPlantBubble: (target: PlantBubbleTarget) => {
       if (visitingSnapshot || !sync.isOnlineMode || placementPreview || activePathType) return;
       const b = getBuildingById(state, target.buildingId);
       if (!b || b.type !== 'FARM_PLOT' || b.assignedWorkers <= 0) return;
 
-      const isMobileOrTouch =
-        pointerType === 'touch' ||
-        Boolean(window.matchMedia?.('(pointer: coarse)').matches) ||
-        !inspector.isDesktopFloatingMode();
-
-      if (isMobileOrTouch) {
-        clearPlacementModes();
-        clearHoverFeedback();
-        hideAllSecondaryModals();
-        hud.closeFoodPopover();
-        const thLv = getTownHallLevel(state);
-        const preferredSeed = inspector.getSelectedSeedForFarm(b.id);
-        const seedId = resolveActiveSeedForFarmPlot(
-          state.seedPouch,
-          thLv,
-          b.cropBeds,
-          preferredSeed,
-        );
-        if (!seedId) {
-          audio.playSfx('ui_error');
-          hud.showToast('No seeds in Seed Pouch — visit the Seed Wagon!', 'warn');
-          if (state.travelingMerchant) openTravelingCart();
-          return;
-        }
-        const ok = dispatchTownAction({
-          type: 'PLANT_ALL_FARM_BEDS',
-          row: b.row,
-          col: b.col,
-          seedId,
-        });
-        if (ok) {
-          renderer.triggerBuildingCollectPulse(b.id, SEED_DEFINITIONS[seedId].cropId);
-        }
-        return;
-      }
-
+      // Always open SeedPickerModal in "Plant All Empty Beds" mode on both mobile and desktop
       clearPlacementModes();
       clearSelection();
       clearHoverFeedback();
@@ -1978,6 +1938,7 @@ async function bootstrap(): Promise<void> {
         row: b.row,
         col: b.col,
         bedIndex: target.bedIndex,
+        initialPlantAll: true,
         openedDirect: true,
       });
     },
@@ -2519,41 +2480,35 @@ async function bootstrap(): Promise<void> {
         if (lastHoverClient) hoverDirty = true;
       }
     },
-    onPlantFarmBed: (row, col, bedIndex, seedId) => {
-      const ok = dispatchTownAction({ type: 'PLANT_FARM_BED', row, col, bedIndex, seedId });
-      if (ok) {
-        maybeAutoExitFarmPlotAfterPlanting(row, col);
-      }
-    },
-    onOpenSeedPicker: (buildingId, row, col, bedIndex) => {
+    onOpenSeedPicker: (buildingId, row, col, bedIndex, initialPlantAll) => {
       if (visitingSnapshot || !sync.isOnlineMode) return;
       clearSelection();
       audio.playSfx('ui_open');
-      seedPickerModal.open({ buildingId, row, col, bedIndex });
+      seedPickerModal.open({
+        buildingId,
+        row,
+        col,
+        bedIndex,
+        initialPlantAll: Boolean(initialPlantAll),
+      });
     },
     onUprootFarmBed: (row, col, bedIndex) => {
       dispatchTownAction({ type: 'UPROOT_FARM_BED', row, col, bedIndex });
     },
-    onPlantAllEmptyBeds: (row, col, seedId) => {
-      const ok = dispatchTownAction({ type: 'PLANT_ALL_FARM_BEDS', row, col, seedId });
-      if (ok) {
-        maybeAutoExitFarmPlotAfterPlanting(row, col);
-      }
-    },
     onHarvestAllFarmBeds: (row, col) => {
       dispatchTownAction({ type: 'HARVEST_ALL_FARM_BEDS', row, col });
-    },
-    onToggleFarmAutoReplant: (row, col, enabled) => {
-      dispatchTownAction({ type: 'SET_FARM_AUTO_REPLANT', row, col, enabled });
-    },
-    onSetWorkshopStandingOrder: (row, col, recipeId) => {
-      dispatchTownAction({ type: 'SET_WORKSHOP_STANDING_ORDER', row, col, recipeId });
     },
     onClaimCharterOrder: (orderId) => {
       dispatchTownAction({ type: 'CLAIM_CHARTER_ORDER', orderId });
     },
-    onQueueWorkshop: (row, col, recipeId) => {
-      dispatchTownAction({ type: 'QUEUE_WORKSHOP', row, col, recipeId });
+    onQueueWorkshop: (row, col, recipeId, fillQueue) => {
+      dispatchTownAction({
+        type: 'QUEUE_WORKSHOP',
+        row,
+        col,
+        recipeId,
+        ...(fillQueue ? { fillQueue: true } : {}),
+      });
     },
     onCancelWorkshop: (row, col, queueIndex, slotId) => {
       dispatchTownAction({
@@ -3021,6 +2976,27 @@ async function bootstrap(): Promise<void> {
     });
   }
 
+  async function withBootDeadline<T>(
+    promise: Promise<T>,
+    timeoutMs: number,
+    timeoutMessage: string,
+  ): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new ApiClientError(0, 'REQUEST_TIMEOUT', timeoutMessage)),
+            timeoutMs,
+          );
+        }),
+      ]);
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
+  }
+
   async function attemptRestoreSessionOnBoot(): Promise<void> {
     const stored = sync.getStoredSessionSummary();
     if (!stored) {
@@ -3032,7 +3008,11 @@ async function bootstrap(): Promise<void> {
     landing.setState({ mode: 'checking' });
     landing.show();
     try {
-      const town = await sync.tryRestoreStoredSession();
+      const town = await withBootDeadline(
+        sync.tryRestoreStoredSession(),
+        9_500,
+        'Connection timed out while loading your town. Please retry.',
+      );
       if (!town) {
         landing.setState({ mode: 'title' });
         landing.show();
@@ -3051,6 +3031,8 @@ async function bootstrap(): Promise<void> {
         errorMessage: msg,
       });
       landing.show();
+    } finally {
+      hideLoadingScreen();
     }
   }
 
@@ -4593,23 +4575,35 @@ async function bootstrap(): Promise<void> {
       hud.hide();
     };
 
+    const guardedBootAssets = withBootDeadline(
+      bootAssetsPromise,
+      10_500,
+      'Asset preload timed out.',
+    ).catch(() => undefined);
+
     try {
       if (!stored) {
-        await bootAssetsPromise;
+        await guardedBootAssets;
         await prepareLivingShowcase();
         landing.setState({ mode: 'title' });
         landing.show();
         return;
       }
 
-      const restorePromise = sync.tryRestoreStoredSession().then(
+      const restorePromise = withBootDeadline(
+        sync.tryRestoreStoredSession(),
+        9_500,
+        'Connection timed out while loading your town. Please retry.',
+      ).then(
         (town) => ({ ok: true as const, town }),
         (err) => ({ ok: false as const, err }),
       );
-      const [, restoreOutcome] = await Promise.all([bootAssetsPromise, restorePromise]);
+      const [, restoreOutcome] = await Promise.all([guardedBootAssets, restorePromise]);
 
       if (!restoreOutcome.ok) {
-        await prepareLivingShowcase();
+        await prepareLivingShowcase().catch((prepErr) => {
+          console.warn('[Boot] Showcase fallback after offline restore:', prepErr);
+        });
         const msg =
           restoreOutcome.err instanceof ApiClientError
             ? restoreOutcome.err.message
@@ -4624,7 +4618,9 @@ async function bootstrap(): Promise<void> {
       }
 
       if (!restoreOutcome.town) {
-        await prepareLivingShowcase();
+        await prepareLivingShowcase().catch((prepErr) => {
+          console.warn('[Boot] Showcase fallback after expired session:', prepErr);
+        });
         landing.setState({ mode: 'title' });
         landing.show();
         return;
@@ -4634,7 +4630,27 @@ async function bootstrap(): Promise<void> {
       await renderer
         .ensureStateAssetsLoaded(restoreOutcome.town.state, { maxWaitMs: 3_500 })
         .catch(() => undefined);
-      enterLiveTown(restoreOutcome.town.state);
+      enterLiveTown(restoreOutcome.town.state, restoreOutcome.town);
+    } catch (err) {
+      // Never leave LandingOverlay stuck on its initial `checking` spinner ("Connecting to Trade Frontier…")
+      console.error('[Boot] Startup transition failed:', err);
+      const msg =
+        err instanceof ApiClientError
+          ? err.message
+          : 'Unable to finish loading your town. Please retry.';
+      if (stored) {
+        landing.setState({
+          mode: 'offline_retry',
+          account: stored.account,
+          errorMessage: msg,
+        });
+      } else {
+        landing.setState({
+          mode: 'title',
+          notice: msg,
+        });
+      }
+      landing.show();
     } finally {
       hideLoadingScreen();
       void renderer.streamHigherTierAssetsInBackground();
@@ -5614,4 +5630,10 @@ async function bootstrap(): Promise<void> {
   requestAnimationFrame(tick);
 }
 
-void bootstrap();
+void bootstrap().catch((err) => {
+  console.error('[Boot] Fatal bootstrap error:', err);
+  const statusEl = document.getElementById('loading-status');
+  if (statusEl) {
+    statusEl.textContent = 'Unable to start Trade Frontier. Please reopen the app.';
+  }
+});

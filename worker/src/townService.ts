@@ -63,8 +63,6 @@ import {
   plantFarmBed,
   queueWorkshopRecipe,
   removeTileItem,
-  setFarmAutoReplant,
-  setWorkshopStandingOrder,
   startObstacleClear,
   startPondFill,
   startTreeChop,
@@ -242,8 +240,6 @@ function hasDiscreteStateTransition(before: TownState, after: TownState): boolea
       (bBefore.waterTrip?.phase ?? null) !== (bAfter.waterTrip?.phase ?? null) ||
       (bBefore.haulerTrip?.phase ?? null) !== (bAfter.haulerTrip?.phase ?? null) ||
       (bBefore.craftQueue?.length ?? 0) !== (bAfter.craftQueue?.length ?? 0) ||
-      (bBefore.standingRecipeId ?? null) !== (bAfter.standingRecipeId ?? null) ||
-      Boolean(bBefore.autoReplant) !== Boolean(bAfter.autoReplant) ||
       (bBefore.livestock?.yieldCycleCounter ?? -1) !== (bAfter.livestock?.yieldCycleCounter ?? -1) ||
       !shallowEqualNumericRecord(bBefore.storedItems, bAfter.storedItems)
     ) {
@@ -665,18 +661,6 @@ export function parseTownActionRequest(raw: unknown): TownActionRequest {
         row: assertCoordInt(raw.row, 'row'),
         col: assertCoordInt(raw.col, 'col'),
       };
-    case 'SET_FARM_AUTO_REPLANT': {
-      if (typeof raw.enabled !== 'boolean') {
-        throw new HttpError(400, 'INVALID_ACTION', 'Field "enabled" must be a boolean.');
-      }
-      return {
-        ...meta,
-        type: 'SET_FARM_AUTO_REPLANT',
-        row: assertCoordInt(raw.row, 'row'),
-        col: assertCoordInt(raw.col, 'col'),
-        enabled: raw.enabled,
-      };
-    }
     case 'UPROOT_FARM_BED':
       return {
         ...meta,
@@ -699,18 +683,6 @@ export function parseTownActionRequest(raw: unknown): TownActionRequest {
         seedId: assertSeedItemId(raw.seedId, 'seedId'),
         quantity: assertPositiveInt(raw.quantity, 'quantity'),
       };
-    case 'SET_WORKSHOP_STANDING_ORDER': {
-      if (raw.recipeId !== null && !isValidWorkshopRecipeId(raw.recipeId)) {
-        throw new HttpError(400, 'INVALID_ACTION', 'Invalid workshop recipeId.');
-      }
-      return {
-        ...meta,
-        type: 'SET_WORKSHOP_STANDING_ORDER',
-        row: assertCoordInt(raw.row, 'row'),
-        col: assertCoordInt(raw.col, 'col'),
-        recipeId: raw.recipeId === null ? null : (raw.recipeId as WorkshopRecipeId),
-      };
-    }
     case 'CLAIM_CHARTER_ORDER':
       return {
         ...meta,
@@ -721,12 +693,14 @@ export function parseTownActionRequest(raw: unknown): TownActionRequest {
       if (!isValidWorkshopRecipeId(raw.recipeId)) {
         throw new HttpError(400, 'INVALID_ACTION', 'Invalid workshop recipeId.');
       }
+      const fillQueue = assertOptionalBool(raw.fillQueue, 'fillQueue');
       return {
         ...meta,
         type: 'QUEUE_WORKSHOP',
         row: assertCoordInt(raw.row, 'row'),
         col: assertCoordInt(raw.col, 'col'),
         recipeId: raw.recipeId as WorkshopRecipeId,
+        ...(fillQueue !== undefined ? { fillQueue } : {}),
       };
     }
     case 'CANCEL_WORKSHOP':
@@ -1041,20 +1015,22 @@ function applyCoreTownAction(
       return plantAllFarmBeds(state, action.row, action.col, action.seedId);
     case 'HARVEST_ALL_FARM_BEDS':
       return harvestAllFarmBeds(state, action.row, action.col);
-    case 'SET_FARM_AUTO_REPLANT':
-      return setFarmAutoReplant(state, action.row, action.col, action.enabled);
     case 'UPROOT_FARM_BED':
       return uprootFarmBed(state, action.row, action.col, action.bedIndex);
     case 'COMPOST_ITEM':
       return compostInventoryItem(state, action.itemId, action.quantity);
     case 'DISCARD_SEED':
       return discardSeedItem(state, action.seedId, action.quantity);
-    case 'SET_WORKSHOP_STANDING_ORDER':
-      return setWorkshopStandingOrder(state, action.row, action.col, action.recipeId);
     case 'CLAIM_CHARTER_ORDER':
       return executeCharterOrder(state, action.orderId);
     case 'QUEUE_WORKSHOP':
-      return queueWorkshopRecipe(state, action.row, action.col, action.recipeId);
+      return queueWorkshopRecipe(
+        state,
+        action.row,
+        action.col,
+        action.recipeId,
+        action.fillQueue ? { fillQueue: true } : undefined,
+      );
     case 'CANCEL_WORKSHOP':
       return cancelWorkshopRecipe(
         state,

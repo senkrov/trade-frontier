@@ -209,7 +209,7 @@ export function createWorkerApp(
       if (request.method === 'OPTIONS') {
         const res = preflightResponse(origin);
         if (res.headers.has('Access-Control-Allow-Origin')) {
-          res.headers.set('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS');
+          res.headers.set('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
         }
         return res;
       }

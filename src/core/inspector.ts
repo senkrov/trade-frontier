@@ -355,14 +355,13 @@ function buildStatDeltas(
     const f1 = livestockPenFootprintSizeForLevel(curLv);
     const f2 = livestockPenFootprintSizeForLevel(nextLv);
     if (f2 > f1) deltas.push({ label: 'Pen Size', from: `${f1}×${f1}`, to: `${f2}×${f2}` });
-    const cyclesHr = 3600 / spec.cycleSeconds;
-    const r1 = Math.round(primaryYieldPerCycleForLevel(species, curLv) * cyclesHr);
-    const r2 = Math.round(primaryYieldPerCycleForLevel(species, nextLv) * cyclesHr);
-    if (r2 > r1) {
+    const p1 = primaryYieldPerCycleForLevel(species, curLv);
+    const p2 = primaryYieldPerCycleForLevel(species, nextLv);
+    if (p2 > p1) {
       deltas.push({
-        label: `${ITEM_DEFINITIONS[spec.primaryYieldItem].displayName} / hr`,
-        from: `${r1}/h`,
-        to: `${r2}/h`,
+        label: `${ITEM_DEFINITIONS[spec.primaryYieldItem].displayName} / batch`,
+        from: `${p1}`,
+        to: `${p2}`,
       });
     }
     return deltas;

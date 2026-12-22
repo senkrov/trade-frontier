@@ -1127,10 +1127,6 @@ export function depotFamilyForBuildingOutput(
     case 'STONEMASON':
       return 'STONE';
     case 'FARM_PLOT':
-    case 'CHICKEN_COOP':
-    case 'SHEEP_PASTURE':
-    case 'COW_PASTURE':
-    case 'PIG_PEN':
     case 'WINDMILL':
     case 'BAKERY':
     case 'SMOKEHOUSE':

@@ -23,6 +23,7 @@ export interface SeedPickerTarget {
   readonly row: number;
   readonly col: number;
   readonly bedIndex: number;
+  readonly initialPlantAll?: boolean;
   readonly openedDirect?: boolean;
 }
 
@@ -96,7 +97,7 @@ export class SeedPickerModal {
 
   public open(target: SeedPickerTarget): void {
     this.target = target;
-    this.plantAllEmpty = false;
+    this.plantAllEmpty = Boolean(target.initialPlantAll);
     this.pointerDownInsideCard = false;
     this.lastHtml = '';
     this.render(true);
@@ -117,10 +118,17 @@ export class SeedPickerModal {
       return;
     }
     const beds = expandFarmBedsForLevel(b.cropBeds, b.level);
-    const bed = beds.find((x) => x.bedIndex === this.target!.bedIndex);
-    if (!bed || bed.seedId !== null) {
-      this.hide(true);
-      return;
+    if (this.plantAllEmpty) {
+      if (!beds.some((x) => x.seedId === null)) {
+        this.hide(true);
+        return;
+      }
+    } else {
+      const bed = beds.find((x) => x.bedIndex === this.target!.bedIndex);
+      if (!bed || bed.seedId !== null) {
+        this.hide(true);
+        return;
+      }
     }
     this.render(false);
   }
@@ -205,10 +213,14 @@ export class SeedPickerModal {
     const waterCur = Math.max(0, Math.min(waterMax, b.waterCurrent ?? waterMax));
     const hasWaterTrip = b.waterTrip != null;
 
-    this.titleTextEl.textContent = `Bed #${this.target.bedIndex + 1}`;
+    this.titleTextEl.textContent = this.plantAllEmpty
+      ? emptyCount > 1
+        ? `Plant All (${emptyCount} Empty)`
+        : 'Plant All Empty Beds'
+      : `Bed #${this.target.bedIndex + 1}`;
 
     const waterBadgeHtml = `<span class="seed-water-pill ${waterCur < 10 ? 'is-low' : ''}" title="Farm Plot Water: ${fmtNum(waterCur)} / ${fmtNum(waterMax)}">${icon('water')}<span>${fmtNum(waterCur)}/${fmtNum(waterMax)}</span></span>`;
-    if (emptyCount >= 2 && hasFarmer) {
+    if (emptyCount >= 2 && hasFarmer && !this.target.initialPlantAll) {
       this.metaEl.innerHTML = `
         ${waterBadgeHtml}
         <button type="button" class="seed-fill-all-pill ${this.plantAllEmpty ? 'is-active' : ''}" data-seed-toggle-all="1" aria-pressed="${this.plantAllEmpty}">
@@ -274,8 +286,8 @@ export class SeedPickerModal {
           const lowWater = hasFarmer && waterCur < cost;
           const ctaLabel = lowWater
             ? 'Low Water'
-            : this.plantAllEmpty && plantCount > 1
-              ? `Plant ×${plantCount}`
+            : this.plantAllEmpty
+              ? `Plant ×${Math.max(1, plantCount)}`
               : 'Plant';
           return `
             <button type="button" class="seed-picker-item ${lowWater ? 'is-low-water' : ''}" data-pick-seed="${seedId}" ${!hasFarmer || lowWater ? 'disabled' : ''}>

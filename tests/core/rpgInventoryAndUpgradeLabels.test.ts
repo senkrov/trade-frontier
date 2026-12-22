@@ -564,11 +564,12 @@ describe('Expandable RPG Slot Grid Inventory (TH1–TH10 Checkpoints + Barn Slot
       applyElapsedTrueTime(state, t0 + 600_000, { simulateVirtualHaulers: true }),
     );
 
-    // Core Materials + non-edible Bag goods (CORN, FLOUR, BUTTER) hauled directly into Inventory; cooked meals & CHEESE left untouched in crates!
+    // Core Materials + non-edible Bag goods (CORN, FLOUR, BUTTER) hauled directly into Inventory;
+    // cooked meals, CHEESE, and Option A livestock pens (WOOL) stay untouched in crates for player collection!
     expect(getItemCount(afterHaul.inventory, 'WHEAT')).toBe(6);
     expect(getItemCount(afterHaul.inventory, 'CORN')).toBe(5);
     expect(getItemCount(afterHaul.inventory, 'FLOUR')).toBe(7);
-    expect(getItemCount(afterHaul.inventory, 'WOOL')).toBe(4);
+    expect(getItemCount(afterHaul.inventory, 'WOOL')).toBe(0);
     expect(getItemCount(afterHaul.inventory, 'BUTTER')).toBe(3);
 
     expect(getItemCount(afterHaul.inventory, 'BREAD')).toBe(0);
@@ -580,9 +581,11 @@ describe('Expandable RPG Slot Grid Inventory (TH1–TH10 Checkpoints + Barn Slot
     const afterDairy = afterHaul.tiles.find((t) => t.building?.id === dairyTile.building!.id)!.building!;
     const afterBak = afterHaul.tiles.find((t) => t.building?.id === bakTile.building!.id)!.building!;
     const afterSmoke = afterHaul.tiles.find((t) => t.building?.id === smokeTile.building!.id)!.building!;
+    const afterSheep = afterHaul.tiles.find((t) => t.building?.id === sheepTile.building!.id)!.building!;
     expect(afterDairy.storedItems).toEqual({ CHEESE: 2 });
     expect(afterBak.storedItems).toEqual({ BREAD: 4, CORNBREAD: 2 });
     expect(afterSmoke.storedItems).toEqual({ SMOKED_FISH: 3 });
+    expect(afterSheep.storedItems).toEqual({ WOOL: 4 });
     expect(farmTile.building).toBeDefined();
     expect(millTile.building).toBeDefined();
     expect(sheepTile.building).toBeDefined();
@@ -659,13 +662,13 @@ describe('Expandable RPG Slot Grid Inventory (TH1–TH10 Checkpoints + Barn Slot
       '+1 Bag Slot · +Caps',
     );
     expect(shortUpgradeBenefitLabel(state, makeDummyBuilding('BAKERY', 1), null)).toBe(
-      '+1 Queue · Cornbread',
+      'Unlocks Cornbread',
     );
     expect(shortUpgradeBenefitLabel(state, makeDummyBuilding('BAKERY', 2), null)).toBe(
       '+1 Queue · Carrot Cake',
     );
     expect(shortUpgradeBenefitLabel(state, makeDummyBuilding('BAKERY', 5), null)).toBe(
-      'Unlocks Pumpkin Pie',
+      '+1 Queue · Pumpkin Pie',
     );
     expect(shortUpgradeBenefitLabel(state, makeDummyBuilding('BAKERY', 10), null)).toBe(
       'Max Level',

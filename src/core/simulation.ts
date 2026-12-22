@@ -182,7 +182,6 @@ import {
   type WalkabilityGrid,
 } from './pathfinding';
 import {
-  DEFAULT_STANDING_RECIPE_BY_WORKSHOP,
   WORKSHOP_RECIPES,
   getScaledWorkshopRecipe,
   isValidWorkshopRecipeId,
@@ -575,10 +574,14 @@ function analyzeActiveHungerDrain(state: TownState): {
     }
 
     if (isLivestockBuildingType(b.type)) {
+      // Option A: pens holding an uncollected batch pause at Ready until collected
+      if (computeBagUnitCount(b.storedItems) > 0) {
+        continue;
+      }
       const species = BUILDING_DEFINITIONS[b.type].blueprint.livestockSpecies!;
       const spec = LIVESTOCK_SPECS[species];
       const primaryUnits = primaryYieldPerCycleForLevel(species, b.level);
-      if (computeBagUnitCount(b.storedItems) + primaryUnits > buildingMaxLocalUnits(b)) {
+      if (primaryUnits > buildingMaxLocalUnits(b)) {
         continue;
       }
       rawDrainPerHour +=
@@ -1416,12 +1419,7 @@ export function confirmBuildPlacement(
         }
       : {}),
     ...(species ? { livestock: createInitialLivestockPen(species) } : {}),
-    ...(isWorkshopBuildingType(type)
-      ? {
-          craftQueue: [],
-          standingRecipeId: DEFAULT_STANDING_RECIPE_BY_WORKSHOP[type as WorkshopBuildingType] ?? null,
-        }
-      : {}),
+    ...(isWorkshopBuildingType(type) ? { craftQueue: [] } : {}),
     ...(isStorageBuildingType(type) ? { haulerTrip: null } : {}),
   };
 
@@ -2738,8 +2736,8 @@ export function plantAllFarmBeds(
 }
 
 /**
- * Harvests all ripe beds on a Farm Plot (triggering Auto-Replant if enabled and seeds + water
- * allow) AND collects waiting crops/seeds from the plot's crate in 1 tap.
+ * Harvests all ripe beds on a Farm Plot (returning harvested beds cleanly to empty soil)
+ * AND collects waiting crops/seeds from the plot's crate in 1 tap.
  */
 export function harvestAllFarmBeds(
   state: TownState,
@@ -2762,11 +2760,7 @@ export function harvestAllFarmBeds(
   let pantryRations = state.pantryRations;
   let foodRem = state.foodConsumptionRemainderSeconds;
   const hungerInterval = Math.max(1, effectiveHungerEffortIntervalSeconds(state));
-  const maxWater = farmMaxWaterForLevel(b.level);
-  let curWater = Math.max(0, Math.min(maxWater, b.waterCurrent ?? maxWater));
-  const autoReplant = Boolean(b.autoReplant);
   let harvestedBeds = 0;
-  let replantedBeds = 0;
 
   const nextBeds: FarmBedState[] = beds.map((bed) => {
     if (!bed.seedId || bed.totalSeconds <= 0 || bed.elapsedSeconds + 1e-7 < bed.totalSeconds) {
@@ -2794,25 +2788,6 @@ export function harvestAllFarmBeds(
     }
 
     const rememberSeed = bed.seedId;
-    const waterCost = seedWaterCost(rememberSeed);
-    if (
-      autoReplant &&
-      b.assignedWorkers > 0 &&
-      getSeedCount(nextPouch, rememberSeed) >= 1 &&
-      curWater >= waterCost
-    ) {
-      nextPouch = subtractSeedFromPouch(nextPouch, rememberSeed, 1);
-      curWater -= waterCost;
-      replantedBeds += 1;
-      return {
-        bedIndex: bed.bedIndex,
-        seedId: rememberSeed,
-        elapsedSeconds: 0,
-        totalSeconds: seedDef.growSeconds,
-        lastSeedId: rememberSeed,
-      };
-    }
-
     return {
       bedIndex: bed.bedIndex,
       seedId: null,
@@ -2898,7 +2873,6 @@ export function harvestAllFarmBeds(
               cropBeds: nextBeds,
               storedItems: stored,
               storedSeeds: cleanSeeds,
-              waterCurrent: curWater,
             },
           }
         : t,
@@ -2907,40 +2881,8 @@ export function harvestAllFarmBeds(
 
   const parts: string[] = [];
   if (harvestedBeds > 0) parts.push(`Harvested ${harvestedBeds} bed${harvestedBeds === 1 ? '' : 's'}`);
-  if (replantedBeds > 0) parts.push(`replanted ${replantedBeds}`);
   if (collectedUnits > 0) parts.push(`collected ${collectedUnits} item${collectedUnits === 1 ? '' : 's'}`);
   return succeed(nextState, `${parts.join(' · ')}.`);
-}
-
-/**
- * Toggles per-plot Auto-Replant (when enabled, harvested beds automatically re-sow
- * `lastSeedId` from `seedPouch` if seeds and water allow, pausing cleanly at `0` seeds).
- */
-export function setFarmAutoReplant(
-  state: TownState,
-  row: number,
-  col: number,
-  enabled: boolean,
-): EngineActionResult {
-  const tile = getTileAt(state, row, col);
-  const b = tile?.building;
-  if (!b) return fail('NOT_FOUND', 'Farm Plot not found.');
-  if (b.type !== 'FARM_PLOT') return fail('NOT_A_FARM', 'Only Farm Plots support Auto-Replant.');
-  if (!isBuildingOperational(b)) {
-    return fail('UNDER_CONSTRUCTION', 'Wait until Farm Plot construction finishes.');
-  }
-  const nextState: TownState = {
-    ...state,
-    tiles: state.tiles.map((t) =>
-      t.row === row && t.col === col && t.building
-        ? { ...t, building: { ...t.building, autoReplant: Boolean(enabled) } }
-        : t,
-    ),
-  };
-  return succeed(
-    nextState,
-    enabled ? 'Auto-Replant enabled for this Farm Plot.' : 'Auto-Replant paused.',
-  );
 }
 
 /**
@@ -3004,65 +2946,69 @@ export function discardSeedItem(
 }
 
 // ===========================================================================
-// 7 UNIFIED RECIPE-QUEUE WORKSHOPS (+ STANDING ORDERS / AUTO-MAINTAIN)
+// 7 UNIFIED RECIPE-QUEUE WORKSHOPS (MANUAL + 1-TAP FILL QUEUE)
 // ===========================================================================
 
+export interface FillWorkshopQueuePlan {
+  readonly slots: number;
+  readonly totalOutputQty: number;
+  readonly totalCraftSeconds: number;
+}
+
 /**
- * Sets or clears a workshop's Standing Order (`standingRecipeId`). Manual `craftQueue`
- * slots always execute first; once empty, a staffed workshop auto-initiates batches
- * up to Core Material cap (for refined staples) or 1 full RPG stack leaving 2 free slots.
+ * Computes exact atomic `Fill Queue` slot count, total output, and total duration
+ * matching repeated `queueWorkshopRecipe` calls (including a trailing partial batch if affordable).
  */
-export function setWorkshopStandingOrder(
+export function computeFillWorkshopQueuePlan(
   state: TownState,
-  row: number,
-  col: number,
-  recipeId: WorkshopRecipeId | null,
-): EngineActionResult {
-  const tile = getTileAt(state, row, col);
-  const b = tile?.building;
-  if (!b) return fail('NOT_FOUND', 'Workshop not found.');
-  if (!isWorkshopBuildingType(b.type)) {
-    return fail('NOT_A_WORKSHOP', 'This building is not a crafting workshop.');
+  building: PlacedBuilding,
+  recipeId: WorkshopRecipeId,
+): FillWorkshopQueuePlan {
+  if (!isWorkshopBuildingType(building.type) || !isBuildingOperational(building)) {
+    return { slots: 0, totalOutputQty: 0, totalCraftSeconds: 0 };
   }
-  if (!isBuildingOperational(b)) {
-    return fail('UNDER_CONSTRUCTION', 'Wait until construction finishes.');
+  if (!isValidWorkshopRecipeId(recipeId)) {
+    return { slots: 0, totalOutputQty: 0, totalCraftSeconds: 0 };
   }
-  if (recipeId !== null) {
-    if (!isValidWorkshopRecipeId(recipeId)) {
-      return fail('NOT_FOUND', 'Unknown workshop recipe.');
-    }
-    const baseRecipe = WORKSHOP_RECIPES[recipeId];
-    if (baseRecipe.workshop !== (b.type as WorkshopBuildingType)) {
-      return fail('NOT_A_WORKSHOP', 'That recipe does not belong to this workshop.');
-    }
-    const thLevel = getTownHallLevel(state);
-    if (thLevel < baseRecipe.unlockTownHallLevel) {
-      return fail(
-        'RECIPE_LOCKED',
-        `${baseRecipe.displayName} unlocks at Town Hall Lv.${baseRecipe.unlockTownHallLevel}.`,
-      );
-    }
-    if (b.level < baseRecipe.unlockBuildingLevel) {
-      return fail(
-        'RECIPE_LOCKED',
-        `${baseRecipe.displayName} requires ${BUILDING_DEFINITIONS[b.type].displayName} Lv.${baseRecipe.unlockBuildingLevel}.`,
-      );
-    }
+  const baseRecipe = WORKSHOP_RECIPES[recipeId];
+  if (baseRecipe.workshop !== (building.type as WorkshopBuildingType)) {
+    return { slots: 0, totalOutputQty: 0, totalCraftSeconds: 0 };
   }
-  const nextState: TownState = {
-    ...state,
-    tiles: state.tiles.map((t) =>
-      t.row === row && t.col === col && t.building
-        ? { ...t, building: { ...t.building, standingRecipeId: recipeId } }
-        : t,
-    ),
-  };
-  return succeed(
-    nextState,
-    recipeId === null
-      ? `Auto-Maintain disabled on ${BUILDING_DEFINITIONS[b.type].displayName}.`
-      : `Auto-Maintain set to ${WORKSHOP_RECIPES[recipeId].displayName}.`,
-  );
+  if (
+    getTownHallLevel(state) < baseRecipe.unlockTownHallLevel ||
+    building.level < baseRecipe.unlockBuildingLevel
+  ) {
+    return { slots: 0, totalOutputQty: 0, totalCraftSeconds: 0 };
+  }
+  const openSlots = Math.max(0, workshopQueueCapacityForLevel(building.level) - (building.craftQueue?.length ?? 0));
+  if (openSlots <= 0) {
+    return { slots: 0, totalOutputQty: 0, totalCraftSeconds: 0 };
+  }
+  const scaled = getScaledWorkshopRecipe(recipeId, building.level);
+  const maxBatch = Math.max(1, scaled.batchMultiplier);
+  const simInv: MutableItemBag = { ...state.inventory };
+  let slots = 0;
+  let totalOutputQty = 0;
+  let totalCraftSeconds = 0;
+  for (let i = 0; i < openSlots; i += 1) {
+    let maxAff = maxBatch;
+    for (const [k, baseQty] of Object.entries(baseRecipe.inputs)) {
+      if (!isValidStorableItemId(k) || !baseQty || baseQty <= 0) continue;
+      maxAff = Math.min(maxAff, Math.floor((simInv[k] ?? 0) / baseQty));
+    }
+    if (maxAff < 1) break;
+    for (const [k, baseQty] of Object.entries(baseRecipe.inputs)) {
+      if (!isValidStorableItemId(k) || !baseQty || baseQty <= 0) continue;
+      simInv[k] = Math.max(0, (simInv[k] ?? 0) - Math.round(baseQty * maxAff));
+    }
+    slots += 1;
+    totalOutputQty += Math.round(baseRecipe.baseOutputQty * maxAff);
+    totalCraftSeconds +=
+      maxAff === maxBatch
+        ? scaled.craftSeconds
+        : Math.max(1, Math.round((scaled.craftSeconds * maxAff) / maxBatch));
+  }
+  return { slots, totalOutputQty, totalCraftSeconds };
 }
 
 export function queueWorkshopRecipe(
@@ -3070,6 +3016,7 @@ export function queueWorkshopRecipe(
   row: number,
   col: number,
   recipeId: WorkshopRecipeId,
+  opts?: { readonly fillQueue?: boolean },
 ): EngineActionResult {
   if (!isValidWorkshopRecipeId(recipeId)) {
     return fail('NOT_FOUND', 'Unknown workshop recipe.');
@@ -3107,60 +3054,80 @@ export function queueWorkshopRecipe(
 
   const queue = b.craftQueue ?? [];
   const cap = workshopQueueCapacityForLevel(b.level);
-  if (queue.length >= cap) {
+  const openSlots = cap - queue.length;
+  if (openSlots <= 0) {
     return fail('RECIPE_QUEUE_FULL', `Queue is full (${cap}/${cap}).`);
   }
 
   const scaled = getScaledWorkshopRecipe(recipeId, b.level);
   const maxBatch = Math.max(1, scaled.batchMultiplier);
+  const maxSlotsToQueue = opts?.fillQueue ? openSlots : 1;
 
-  // Flexible partial batching: queue up to `maxBatch`, scaling cleanly down to what the player can afford (>= 1x base unit)
-  let maxAffordableBatch = maxBatch;
-  for (const [k, baseQty] of Object.entries(baseRecipe.inputs)) {
-    if (!isValidStorableItemId(k) || !baseQty || baseQty <= 0) continue;
-    const owned = getItemCount(state.inventory, k);
-    maxAffordableBatch = Math.min(maxAffordableBatch, Math.floor(owned / baseQty));
+  const workInv: MutableItemBag = { ...state.inventory };
+  const addedSlots: CraftQueueSlot[] = [];
+  let nextSlotSerial = Math.max(1, Math.floor(state.nextCraftSlotSerial ?? 1));
+  let totalOutputQty = 0;
+  let totalCraftSeconds = 0;
+
+  for (let i = 0; i < maxSlotsToQueue; i += 1) {
+    // Flexible partial batching: queue up to `maxBatch`, scaling cleanly down to what the player can afford (>= 1x base unit)
+    let maxAffordableBatch = maxBatch;
+    for (const [k, baseQty] of Object.entries(baseRecipe.inputs)) {
+      if (!isValidStorableItemId(k) || !baseQty || baseQty <= 0) continue;
+      const owned = getItemCount(workInv, k);
+      maxAffordableBatch = Math.min(maxAffordableBatch, Math.floor(owned / baseQty));
+    }
+    if (maxAffordableBatch < 1) break;
+
+    const actualBatch = Math.min(maxBatch, maxAffordableBatch);
+    const actualInputs: MutableItemBag = {};
+    for (const [k, baseQty] of Object.entries(baseRecipe.inputs)) {
+      if (!isValidStorableItemId(k) || !baseQty || baseQty <= 0) continue;
+      const need = Math.round(baseQty * actualBatch);
+      actualInputs[k] = need;
+      const rem = (workInv[k] ?? 0) - need;
+      if (rem > 0) workInv[k] = rem;
+      else delete workInv[k];
+    }
+    const actualOutputQty = Math.round(baseRecipe.baseOutputQty * actualBatch);
+    const actualCraftSeconds =
+      actualBatch === maxBatch
+        ? scaled.craftSeconds
+        : Math.max(1, Math.round((scaled.craftSeconds * actualBatch) / maxBatch));
+
+    addedSlots.push({
+      id: `slot_${b.id}_${nextSlotSerial}`,
+      recipeId,
+      batchCount: actualBatch,
+      outputItem: scaled.outputItem,
+      outputQty: actualOutputQty,
+      paidInputs: actualInputs,
+      elapsedSeconds: 0,
+      totalSeconds: actualCraftSeconds,
+    });
+    nextSlotSerial += 1;
+    totalOutputQty += actualOutputQty;
+    totalCraftSeconds += actualCraftSeconds;
   }
-  if (maxAffordableBatch < 1) {
+
+  if (addedSlots.length === 0) {
     return fail('INSUFFICIENT_RESOURCES', `Insufficient ingredients for ${scaled.displayName}.`);
   }
-
-  const actualBatch = Math.min(maxBatch, maxAffordableBatch);
-  const actualInputs: MutableItemBag = {};
-  for (const [k, baseQty] of Object.entries(baseRecipe.inputs)) {
-    if (!isValidStorableItemId(k) || !baseQty || baseQty <= 0) continue;
-    actualInputs[k] = Math.round(baseQty * actualBatch);
-  }
-  const actualOutputQty = Math.round(baseRecipe.baseOutputQty * actualBatch);
-  const actualCraftSeconds =
-    actualBatch === maxBatch
-      ? scaled.craftSeconds
-      : Math.max(1, Math.round((scaled.craftSeconds * actualBatch) / maxBatch));
-
-  const nextSlotSerial = Math.max(1, Math.floor(state.nextCraftSlotSerial ?? 1));
-  const slot: CraftQueueSlot = {
-    id: `slot_${b.id}_${nextSlotSerial}`,
-    recipeId,
-    batchCount: actualBatch,
-    outputItem: scaled.outputItem,
-    outputQty: actualOutputQty,
-    paidInputs: actualInputs,
-    elapsedSeconds: 0,
-    totalSeconds: actualCraftSeconds,
-  };
 
   return succeed(
     {
       ...state,
-      inventory: subtractItemBag(state.inventory, actualInputs),
-      nextCraftSlotSerial: nextSlotSerial + 1,
+      inventory: workInv,
+      nextCraftSlotSerial: nextSlotSerial,
       tiles: state.tiles.map((t) =>
         t.row === row && t.col === col && t.building
-          ? { ...t, building: { ...t.building, craftQueue: [...queue, slot] } }
+          ? { ...t, building: { ...t.building, craftQueue: [...queue, ...addedSlots] } }
           : t,
       ),
     },
-    `Queued ${actualOutputQty}× ${ITEM_DEFINITIONS[scaled.outputItem].displayName} (${formatDurationCompact(actualCraftSeconds)}).`,
+    addedSlots.length === 1
+      ? `Queued ${totalOutputQty}× ${ITEM_DEFINITIONS[scaled.outputItem].displayName} (${formatDurationCompact(totalCraftSeconds)}).`
+      : `Queued ${addedSlots.length} slots (${totalOutputQty}× ${ITEM_DEFINITIONS[scaled.outputItem].displayName}, ${formatDurationCompact(totalCraftSeconds)}).`,
   );
 }
 
@@ -4046,71 +4013,6 @@ function fastManhattanLegSeconds(
   return Math.max(MIN_HAULER_LEG_SECONDS, worldDist / speed + pause);
 }
 
-/**
- * Determines how many base units (`1..maxBatch`) of a workshop's `standingRecipeId`
- * can safely auto-start right now (respecting input stock, Core Material caps OR
- * RPG Bag `1 full stack` + `>= 2 free slots` guard, and local crate capacity).
- */
-function computeStandingOrderMaxBatch(
-  workInv: ItemBag,
-  buildingStored: ItemBag,
-  buildingUnits: number,
-  maxLocalUnits: number,
-  b: PlacedBuilding,
-  recipeId: WorkshopRecipeId,
-  thLevel: number,
-  materialCaps: CoreMaterialCaps,
-  rpgSlotCap: number,
-  usedRpgSlots: number,
-): number {
-  const baseRecipe = WORKSHOP_RECIPES[recipeId];
-  if (!baseRecipe || baseRecipe.workshop !== (b.type as WorkshopBuildingType)) return 0;
-  if (thLevel < baseRecipe.unlockTownHallLevel) return 0;
-  if (b.level < baseRecipe.unlockBuildingLevel) return 0;
-  const outQtyBase = Math.max(1, baseRecipe.baseOutputQty);
-  const crateRoom = maxLocalUnits - buildingUnits;
-  if (crateRoom < outQtyBase) return 0;
-
-  const scaled = getScaledWorkshopRecipe(recipeId, b.level);
-  const maxBatch = Math.max(1, scaled.batchMultiplier);
-  let limit = Math.min(maxBatch, Math.floor(crateRoom / outQtyBase));
-
-  // Output cap guard (Core Material cap vs RPG Bag 1-stack + 2-free-slot guard)
-  const outItem = baseRecipe.outputItem;
-  if (isCoreMaterialId(outItem)) {
-    const ownedAndCrated = getItemCount(workInv, outItem) + getItemCount(buildingStored, outItem);
-    const matRoom = Math.max(0, Math.floor(materialCaps[outItem] ?? 0) - ownedAndCrated);
-    limit = Math.min(limit, Math.floor(matRoom / outQtyBase));
-  } else {
-    const stackSize = rpgInventoryStackSizeFor({ kind: 'item', itemId: outItem });
-    const ownedAndCrated = getItemCount(workInv, outItem) + getItemCount(buildingStored, outItem);
-    const targetRoom = Math.max(0, stackSize - ownedAndCrated);
-    if (targetRoom < outQtyBase) return 0;
-    const curInvQty = getItemCount(workInv, outItem);
-    const curSlotsForItem = curInvQty > 0 ? Math.ceil(curInvQty / stackSize) : 0;
-    const maxBatchForOneStack = Math.floor(targetRoom / outQtyBase);
-    // Reserve >= 2 free RPG Bag slots if starting this batch would consume a new slot
-    const projectedSlots = Math.ceil((curInvQty + maxBatchForOneStack * outQtyBase) / stackSize);
-    if (projectedSlots > curSlotsForItem && rpgSlotCap - usedRpgSlots < 2) {
-      return 0;
-    }
-    limit = Math.min(limit, maxBatchForOneStack);
-  }
-  if (limit < 1) return 0;
-
-  // Input stock limit
-  for (const k in baseRecipe.inputs) {
-    if (!Object.hasOwn(baseRecipe.inputs, k) || !isValidStorableItemId(k)) continue;
-    const need = baseRecipe.inputs[k];
-    if (!need || need <= 0) continue;
-    const have = getItemCount(workInv, k);
-    limit = Math.min(limit, Math.floor(have / need));
-    if (limit < 1) return 0;
-  }
-
-  return limit;
-}
-
 export function applyElapsedTrueTime(
   state: TownState,
   targetTrueTimestampMillis: number,
@@ -4228,17 +4130,6 @@ export function applyElapsedTrueTime(
       usedRpgSlots += rpgSlotDeltaForQtyChange(id, prev, next);
     }
   };
-  const invSub = (id: StorableItemId, qty: number): void => {
-    const n = Math.floor(qty);
-    if (n <= 0) return;
-    const prev = workInv[id] ?? 0;
-    const next = Math.max(0, prev - n);
-    if (next > 0) workInv[id] = next;
-    else delete workInv[id];
-    if (!isCoreMaterialId(id)) {
-      usedRpgSlots += rpgSlotDeltaForQtyChange(id, prev, next);
-    }
-  };
   const earnedAdd = (id: StorableItemId, qty: number): void => {
     const n = Math.floor(qty);
     if (n <= 0) return;
@@ -4266,14 +4157,6 @@ export function applyElapsedTrueTime(
     if (fit > 0) workSeedPouch[seedId] = curQ + fit;
     return fit;
   };
-  const pouchSub = (seedId: SeedItemId, qty: number): void => {
-    const n = Math.floor(qty);
-    if (n <= 0) return;
-    const rem = (workSeedPouch[seedId] ?? 0) - n;
-    if (rem > 0) workSeedPouch[seedId] = rem;
-    else delete workSeedPouch[seedId];
-  };
-
   let curTrees: WildTree[] = state.wildTrees as WildTree[];
   let curObstacles: GroundObstacle[] = state.groundObstacles as GroundObstacle[];
   let curPonds: NaturalPond[] = state.ponds as NaturalPond[];
@@ -4606,10 +4489,9 @@ export function applyElapsedTrueTime(
           }
         }
       } else if (isLivestockBuildingType(b.type) && b.livestock) {
-        const species = BUILDING_DEFINITIONS[b.type].blueprint.livestockSpecies!;
-        const spec = LIVESTOCK_SPECS[species];
-        const primaryUnits = primaryYieldPerCycleForLevel(species, b.level);
-        if ((buildingUnits[tileIdx] ?? 0) + primaryUnits <= buildingMaxLocalUnits(b)) {
+        if ((buildingUnits[tileIdx] ?? 0) === 0) {
+          const species = BUILDING_DEFINITIONS[b.type].blueprint.livestockSpecies!;
+          const spec = LIVESTOCK_SPECS[species];
           proposeSplit((spec.cycleSeconds - b.livestock.cycleSecondsElapsed) / hungerMult);
         }
       } else if (isWorkshopBuildingType(b.type)) {
@@ -4819,7 +4701,7 @@ export function applyElapsedTrueTime(
         continue;
       }
 
-      // 3C. Farm Plots (+ Water Trips + 1-Tap Auto-Replant!)
+      // 3C. Farm Plots (+ Water Trips; harvested beds always return to empty soil for manual check-in)
       if (b.type === 'FARM_PLOT') {
         const mb = getMutBuilding(tileIdx);
         const beds = mb.cropBeds as { bedIndex: number; seedId: SeedItemId | null; elapsedSeconds: number; totalSeconds: number; lastSeedId?: SeedItemId | null }[];
@@ -4829,7 +4711,6 @@ export function applyElapsedTrueTime(
         let waterCur = Math.min(waterMax, Math.max(0, mb.waterCurrent ?? waterMax));
         let trip: WaterFetchTripState | null = mb.waterTrip ?? null;
         const waterPaused = options.pausedWaterFarmIds?.has(mb.id) ?? false;
-        const autoReplant = Boolean(mb.autoReplant);
 
         const harvestBedIfReady = (bed: (typeof beds)[number]): boolean => {
           if (!bed.seedId || bed.totalSeconds <= 0) return false;
@@ -4851,25 +4732,14 @@ export function applyElapsedTrueTime(
               if (fit < 1) crateSeedAdd(mb, bed.seedId, 1);
             }
           }
-          const prevSeed = bed.seedId;
-          bed.lastSeedId = prevSeed;
-          const wCost = seedWaterCost(prevSeed);
-          if (autoReplant && (workSeedPouch[prevSeed] ?? 0) >= 1 && waterCur >= wCost) {
-            pouchSub(prevSeed, 1);
-            waterCur -= wCost;
-            bed.seedId = prevSeed;
-            bed.elapsedSeconds = 0;
-            bed.totalSeconds = seedDef.growSeconds;
-          } else {
-            bed.seedId = null;
-            bed.elapsedSeconds = 0;
-            bed.totalSeconds = 0;
-          }
+          bed.lastSeedId = bed.seedId;
+          bed.seedId = null;
+          bed.elapsedSeconds = 0;
+          bed.totalSeconds = 0;
           return true;
         };
 
         if (fastOffline) {
-          // O(1) closed-form multi-cycle farm advancement with optional Auto-Replant & auto well refill
           if (trip && well) {
             waterCur = Math.min(waterMax, waterCur + trip.waterAmount);
             trip = null;
@@ -4886,49 +4756,7 @@ export function applyElapsedTrueTime(
                 continue;
               }
               bed.elapsedSeconds = bed.totalSeconds;
-              if (!harvestBedIfReady(bed)) continue;
-              if (autoReplant && bed.seedId && bed.totalSeconds > 0) {
-                const remAfterFirst = Math.max(0, bedRem - needFirst);
-                const fullExtra = Math.floor((remAfterFirst + 1e-7) / bed.totalSeconds);
-                if (fullExtra > 0) {
-                  const seedDef = SEED_DEFINITIONS[bed.seedId];
-                  const yieldQty = farmPlotYieldPerBedForLevel(mb.level, bed.seedId);
-                  const crateFree = Math.max(0, maxLocalUnits - (buildingUnits[tileIdx] ?? 0));
-                  const maxByCrate = Math.floor(crateFree / Math.max(1, yieldQty));
-                  const maxBySeeds = workSeedPouch[bed.seedId] ?? 0;
-                  const batchCycles = Math.min(fullExtra, maxByCrate, maxBySeeds);
-                  if (batchCycles > 0) {
-                    const totYield = batchCycles * yieldQty;
-                    crateAdd(tileIdx, mb, seedDef.cropId, totYield);
-                    earnedAdd(seedDef.cropId, totYield);
-                    applyHungerEffortSeconds(
-                      cropHarvestEffortSeconds(bed.seedId, bed.totalSeconds) * batchCycles,
-                    );
-                    pouchSub(bed.seedId, batchCycles);
-                    harvestSerial += batchCycles;
-                    // Deterministic expected hybrid seed recovery in O(1) for bulk catch-up
-                    const estReturn = Math.floor(batchCycles * seedDef.seedReturnChance);
-                    if (estReturn > 0) {
-                      if (depotFlags.hasBarn) crateSeedAdd(mb, bed.seedId, estReturn);
-                      else {
-                        const fit = pouchAdd(bed.seedId, estReturn);
-                        if (fit < estReturn) crateSeedAdd(mb, bed.seedId, estReturn - fit);
-                      }
-                    }
-                    const leftover = Math.max(0, remAfterFirst - batchCycles * bed.totalSeconds);
-                    if (batchCycles < fullExtra || (buildingUnits[tileIdx] ?? 0) >= maxLocalUnits) {
-                      bed.elapsedSeconds = Math.min(bed.totalSeconds, leftover);
-                    } else {
-                      bed.elapsedSeconds = Math.min(bed.totalSeconds, leftover);
-                    }
-                  } else {
-                    bed.elapsedSeconds = Math.min(bed.totalSeconds, remAfterFirst);
-                  }
-                } else {
-                  bed.elapsedSeconds = Math.min(bed.totalSeconds, remAfterFirst);
-                }
-                if (well && waterCur <= threshold) waterCur = waterMax;
-              }
+              harvestBedIfReady(bed);
             }
           }
           if (waterCur <= threshold && well && !waterPaused) {
@@ -5071,100 +4899,47 @@ export function applyElapsedTrueTime(
         continue;
       }
 
-      // 3D. Breeding-Free, Zero-Trough Livestock Pens (O(1) single pen-level timer + dual outputs!)
+      // 3D. Breeding-Free, Zero-Trough Livestock Pens (Option A: 1 batch -> pause at Ready until player collects)
       if (isLivestockBuildingType(b.type)) {
         const mb = getMutBuilding(tileIdx);
         const species = BUILDING_DEFINITIONS[mb.type].blueprint.livestockSpecies!;
         const spec = LIVESTOCK_SPECS[species];
         if (!mb.livestock) mb.livestock = createInitialLivestockPen(species);
         const pen = mb.livestock as MutLivestockPen;
-        const maxLocalUnits = buildingMaxLocalUnits(mb);
+
+        // Manual collect gate: pause cleanly at 0 (`Ready to Collect`) whenever any output waits in the crate
+        if ((buildingUnits[tileIdx] ?? 0) > 0) {
+          pen.cycleSecondsElapsed = 0;
+          mb.productionProgress = 0;
+          continue;
+        }
+
         const primaryQty = primaryYieldPerCycleForLevel(species, mb.level);
         const secEvery = spec.secondaryEveryCycles;
         const secItem = spec.secondaryYieldItem;
         const secQty = secItem && secEvery > 0 ? secondaryYieldPerTriggerForLevel(species, mb.level) : 0;
 
-        let elapsed = pen.cycleSecondsElapsed + dt * hungerMult;
-        let cycleCounter = pen.yieldCycleCounter;
-        const potentialCycles = Math.floor((elapsed + 1e-7) / spec.cycleSeconds);
-
-        if (potentialCycles > 0) {
-          let cyclesLeft = potentialCycles;
-          let completed = 0;
-
-          // Batch full `secondaryEveryCycles` blocks in O(1) when crate has plenty of headroom
-          const freeUnitsStart = maxLocalUnits - (buildingUnits[tileIdx] ?? 0);
-          if (freeUnitsStart >= primaryQty) {
-            if (secItem && secEvery > 0 && secQty > 0) {
-              const blockCycles = secEvery;
-              const blockUnits = blockCycles * primaryQty + secQty;
-              const align = cycleCounter % blockCycles;
-              if (align === 0 && cyclesLeft >= blockCycles && freeUnitsStart >= blockUnits) {
-                const fullBlocks = Math.min(
-                  Math.floor(cyclesLeft / blockCycles),
-                  Math.floor(freeUnitsStart / blockUnits),
-                );
-                if (fullBlocks > 0) {
-                  const pTot = fullBlocks * blockCycles * primaryQty;
-                  const sTot = fullBlocks * secQty;
-                  crateAdd(tileIdx, mb, spec.primaryYieldItem, pTot);
-                  earnedAdd(spec.primaryYieldItem, pTot);
-                  crateAdd(tileIdx, mb, secItem, sTot);
-                  earnedAdd(secItem, sTot);
-                  cycleCounter += fullBlocks * blockCycles;
-                  cyclesLeft -= fullBlocks * blockCycles;
-                  completed += fullBlocks * blockCycles;
-                }
-              }
-              // Step remaining tail cycles (<= blockCycles or near crate cap)
-              while (cyclesLeft > 0) {
-                const nextCount = cycleCounter + 1;
-                const firesSec = nextCount % secEvery === 0;
-                const needUnits = primaryQty + (firesSec ? secQty : 0);
-                if ((buildingUnits[tileIdx] ?? 0) + needUnits > maxLocalUnits) {
-                  if ((buildingUnits[tileIdx] ?? 0) + primaryQty > maxLocalUnits) break;
-                  // Crate can hold primary but not combined secondary yet — wait cleanly at full progress
-                  break;
-                }
-                crateAdd(tileIdx, mb, spec.primaryYieldItem, primaryQty);
-                earnedAdd(spec.primaryYieldItem, primaryQty);
-                if (firesSec) {
-                  crateAdd(tileIdx, mb, secItem, secQty);
-                  earnedAdd(secItem, secQty);
-                }
-                cycleCounter = nextCount;
-                cyclesLeft -= 1;
-                completed += 1;
-              }
-            } else {
-              const fitCycles = Math.min(cyclesLeft, Math.floor(freeUnitsStart / primaryQty));
-              if (fitCycles > 0) {
-                const pTot = fitCycles * primaryQty;
-                crateAdd(tileIdx, mb, spec.primaryYieldItem, pTot);
-                earnedAdd(spec.primaryYieldItem, pTot);
-                cycleCounter += fitCycles;
-                cyclesLeft -= fitCycles;
-                completed += fitCycles;
-              }
-            }
+        const elapsed = pen.cycleSecondsElapsed + dt * hungerMult;
+        if (elapsed + 1e-7 >= spec.cycleSeconds) {
+          const nextCount = pen.yieldCycleCounter + 1;
+          crateAdd(tileIdx, mb, spec.primaryYieldItem, primaryQty);
+          earnedAdd(spec.primaryYieldItem, primaryQty);
+          if (secItem && secEvery > 0 && secQty > 0 && nextCount % secEvery === 0) {
+            crateAdd(tileIdx, mb, secItem, secQty);
+            earnedAdd(secItem, secQty);
           }
-
-          if (completed > 0) {
-            applyHungerEffortSeconds(completed * LIVESTOCK_YIELD_HUNGER_EFFORT_SECONDS);
-            elapsed = Math.max(0, elapsed - completed * spec.cycleSeconds);
-          }
-          if (cyclesLeft > 0) {
-            // Crate full — hold cleanly at 100% ready
-            elapsed = spec.cycleSeconds;
-          }
+          applyHungerEffortSeconds(LIVESTOCK_YIELD_HUNGER_EFFORT_SECONDS);
+          pen.yieldCycleCounter = nextCount;
+          pen.cycleSecondsElapsed = 0;
+          mb.productionProgress = 0;
+        } else {
+          pen.cycleSecondsElapsed = elapsed;
+          mb.productionProgress = Math.min(1, elapsed / spec.cycleSeconds);
         }
-        pen.cycleSecondsElapsed = elapsed;
-        pen.yieldCycleCounter = cycleCounter;
-        mb.productionProgress = Math.min(1, elapsed / spec.cycleSeconds);
         continue;
       }
 
-      // 3E. 7 Unified Recipe-Queue Workshops (+ Standing Orders with O(1) fastOffline batching!)
+      // 3E. 7 Unified Recipe-Queue Workshops (strictly executes player-queued `craftQueue`, then pauses)
       if (isWorkshopBuildingType(b.type)) {
         const mb = getMutBuilding(tileIdx);
         const queue = (mb.craftQueue ?? []) as {
@@ -5177,130 +4952,29 @@ export function applyElapsedTrueTime(
           elapsedSeconds: number;
           totalSeconds: number;
         }[];
-        const standing = mb.standingRecipeId ?? null;
-        if (queue.length === 0 && !standing) continue;
+        if (queue.length === 0) {
+          mb.productionProgress = 0;
+          continue;
+        }
 
         const maxLocalUnits = buildingMaxLocalUnits(mb);
         let remDt = dt;
 
-        while (remDt > 1e-7) {
+        while (remDt > 1e-7 && queue.length > 0) {
           if ((buildingUnits[tileIdx] ?? 0) >= maxLocalUnits) break;
-
-          // First drain any manual/in-progress queue slots
-          if (queue.length > 0) {
-            const head = queue[0]!;
-            const neededRealSec = Math.max(0, (head.totalSeconds - head.elapsedSeconds) / hungerMult);
-            if (remDt + 1e-7 >= neededRealSec) {
-              remDt = Math.max(0, remDt - neededRealSec);
-              queue.shift();
-              crateAdd(tileIdx, mb, head.outputItem, head.outputQty);
-              earnedAdd(head.outputItem, head.outputQty);
-              applyHungerEffortSeconds(workshopCraftEffortSeconds(mb.type, head.totalSeconds));
-              continue;
-            }
-            head.elapsedSeconds += remDt * hungerMult;
-            remDt = 0;
-            break;
-          }
-
-          // Queue empty -> evaluate Standing Order (auto-maintain)
-          if (!standing) break;
-          const batchUnits = computeStandingOrderMaxBatch(
-            workInv,
-            mb.storedItems,
-            buildingUnits[tileIdx] ?? 0,
-            maxLocalUnits,
-            mb,
-            standing,
-            cachedThLevel,
-            cachedMaterialCaps,
-            cachedRpgSlotCap,
-            usedRpgSlots,
-          );
-          if (batchUnits < 1) break;
-
-          const baseRecipe = WORKSHOP_RECIPES[standing];
-          const scaled = getScaledWorkshopRecipe(standing, mb.level);
-          const maxBatch = Math.max(1, scaled.batchMultiplier);
-          const batchDur =
-            batchUnits === maxBatch
-              ? scaled.craftSeconds
-              : Math.max(1, Math.round((scaled.craftSeconds * batchUnits) / maxBatch));
-          const neededRealSec = batchDur / hungerMult;
-
-          // O(1) multi-batch fast-forward when `fastOffline` and multiple identical batches fit
-          if (fastOffline && batchUnits === maxBatch && remDt >= neededRealSec) {
-            let maxCount = Math.floor((remDt + 1e-7) / neededRealSec);
-            maxCount = Math.min(
-              maxCount,
-              Math.floor((maxLocalUnits - (buildingUnits[tileIdx] ?? 0)) / scaled.outputQty),
-            );
-            for (const k in baseRecipe.inputs) {
-              if (!Object.hasOwn(baseRecipe.inputs, k) || !isValidStorableItemId(k)) continue;
-              const perBatch = Math.round((baseRecipe.inputs[k] ?? 0) * maxBatch);
-              if (perBatch > 0) {
-                maxCount = Math.min(maxCount, Math.floor(getItemCount(workInv, k) / perBatch));
-              }
-            }
-            if (isCoreMaterialId(scaled.outputItem)) {
-              const curOut =
-                getItemCount(workInv, scaled.outputItem) +
-                getItemCount(mb.storedItems, scaled.outputItem);
-              const matRoom = Math.max(0, Math.floor(cachedMaterialCaps[scaled.outputItem] ?? 0) - curOut);
-              maxCount = Math.min(maxCount, Math.floor(matRoom / scaled.outputQty));
-            } else {
-              const stackSize = rpgInventoryStackSizeFor({ kind: 'item', itemId: scaled.outputItem });
-              const curOut =
-                getItemCount(workInv, scaled.outputItem) +
-                getItemCount(mb.storedItems, scaled.outputItem);
-              maxCount = Math.min(maxCount, Math.floor(Math.max(0, stackSize - curOut) / scaled.outputQty));
-            }
-            if (maxCount >= 1) {
-              for (const k in baseRecipe.inputs) {
-                if (!Object.hasOwn(baseRecipe.inputs, k) || !isValidStorableItemId(k)) continue;
-                const perBatch = Math.round((baseRecipe.inputs[k] ?? 0) * maxBatch);
-                if (perBatch > 0) invSub(k, perBatch * maxCount);
-              }
-              const totOut = scaled.outputQty * maxCount;
-              crateAdd(tileIdx, mb, scaled.outputItem, totOut);
-              earnedAdd(scaled.outputItem, totOut);
-              applyHungerEffortSeconds(workshopCraftEffortSeconds(mb.type, scaled.craftSeconds) * maxCount);
-              remDt = Math.max(0, remDt - maxCount * neededRealSec);
-              continue;
-            }
-          }
-
-          // Deduct inputs & start 1 standing-order slot in `queue`
-          const paidInputs: MutableItemBag = {};
-          for (const k in baseRecipe.inputs) {
-            if (!Object.hasOwn(baseRecipe.inputs, k) || !isValidStorableItemId(k)) continue;
-            const need = Math.round((baseRecipe.inputs[k] ?? 0) * batchUnits);
-            if (need > 0) {
-              invSub(k, need);
-              paidInputs[k] = need;
-            }
-          }
-          const outQty = Math.round(baseRecipe.baseOutputQty * batchUnits);
+          const head = queue[0]!;
+          const neededRealSec = Math.max(0, (head.totalSeconds - head.elapsedSeconds) / hungerMult);
           if (remDt + 1e-7 >= neededRealSec) {
             remDt = Math.max(0, remDt - neededRealSec);
-            crateAdd(tileIdx, mb, baseRecipe.outputItem, outQty);
-            earnedAdd(baseRecipe.outputItem, outQty);
-            applyHungerEffortSeconds(workshopCraftEffortSeconds(mb.type, batchDur));
-          } else {
-            queue.push({
-              id: `slot_${mb.id}_${nextCraftSlotSerial}`,
-              recipeId: standing,
-              batchCount: batchUnits,
-              outputItem: baseRecipe.outputItem,
-              outputQty: outQty,
-              paidInputs,
-              elapsedSeconds: remDt * hungerMult,
-              totalSeconds: batchDur,
-            });
-            nextCraftSlotSerial += 1;
-            remDt = 0;
-            break;
+            queue.shift();
+            crateAdd(tileIdx, mb, head.outputItem, head.outputQty);
+            earnedAdd(head.outputItem, head.outputQty);
+            applyHungerEffortSeconds(workshopCraftEffortSeconds(mb.type, head.totalSeconds));
+            continue;
           }
+          head.elapsedSeconds += remDt * hungerMult;
+          remDt = 0;
+          break;
         }
 
         mb.craftQueue = queue;
@@ -5643,7 +5317,7 @@ export function applyElapsedTrueTime(
             if (trip.phase === 'TO_PRODUCER') {
               const tIdx = tileIndexByBuildingId.get(trip.targetBuildingId);
               const tb = tIdx !== undefined ? workTiles[tIdx]?.building : undefined;
-              if (!tb || tIdx === undefined) {
+              if (!tb || tIdx === undefined || depotFamilyForBuildingOutput(tb.type) !== depot) {
                 reservedTargets.delete(trip.targetBuildingId);
                 trip = null;
                 continue;

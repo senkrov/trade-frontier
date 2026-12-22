@@ -3,6 +3,7 @@ import {
   CELL_WORLD_SIZE,
   buildingFootprintHeight,
   buildingFootprintWidth,
+  buildingStoredUnits,
   evaluateWorldClock,
   findAdjacentWalkableCellForPond,
   findBuildingPickupCoord,
@@ -381,9 +382,9 @@ function isBuildingWorkerPaused(_state: TownState, b: PlacedBuilding): boolean {
     !isBuildingOperational(b) ||
     (b.type === 'FARM_PLOT' && !hasPlantedBeds) ||
     (isRawProducerType(b.type) && isBuildingStorageFull(b)) ||
-    (isLivestockBuildingType(b.type) && isBuildingStorageFull(b)) ||
+    (isLivestockBuildingType(b.type) && (buildingStoredUnits(b) > 0 || isBuildingStorageFull(b))) ||
     (isWorkshopBuildingType(b.type) &&
-      ((b.craftQueue?.length ?? 0) === 0 && !b.standingRecipeId || isBuildingStorageFull(b)))
+      ((b.craftQueue?.length ?? 0) === 0 || isBuildingStorageFull(b)))
   );
 }
 

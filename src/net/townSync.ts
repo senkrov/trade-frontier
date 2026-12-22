@@ -163,7 +163,7 @@ export class TownSyncManager {
     const epoch = this.sessionEpoch;
     this.api.setToken(stored.token);
     try {
-      const town = await this.api.syncTown();
+      const town = await this.api.syncTown({ timeoutMs: 8_000, maxRetries: 0 });
       if (epoch !== this.sessionEpoch) {
         return null;
       }
@@ -220,7 +220,7 @@ export class TownSyncManager {
     const epoch = this.sessionEpoch;
     saveStoredSession(sess);
     this.api.setToken(sess.token);
-    const town = await this.api.syncTown();
+    const town = await this.api.syncTown({ timeoutMs: 8_000, maxRetries: 0 });
     if (epoch !== this.sessionEpoch) {
       return town;
     }
@@ -271,7 +271,11 @@ export class TownSyncManager {
     this.acceptTownSyncPayload(town);
     this.setConnectionStatus('ONLINE');
     this.startHeartbeat();
-    this.eventStream.start();
+    try {
+      this.eventStream.start();
+    } catch {
+      // Realtime WebSocket failures must never block session activation
+    }
   }
 
   public ensureRealtimeConnected(): void {

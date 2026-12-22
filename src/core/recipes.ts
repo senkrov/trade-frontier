@@ -271,18 +271,6 @@ export function isValidWorkshopRecipeId(value: unknown): value is WorkshopRecipe
   return typeof value === 'string' && Object.hasOwn(WORKSHOP_RECIPES, value);
 }
 
-/**
- * Default Standing Order recipes enabled automatically on newly placed and v6→v7 migrated
- * core refineries so raw Wood, Stone, and Wool flow smoothly into refined materials.
- */
-export const DEFAULT_STANDING_RECIPE_BY_WORKSHOP: Readonly<
-  Partial<Record<WorkshopBuildingType, WorkshopRecipeId>>
-> = {
-  SAWMILL: 'SAW_MILLED_LUMBER',
-  STONEMASON: 'CARVE_CUT_STONE',
-  LOOM: 'WEAVE_CLOTH',
-};
-
 export function getRecipesForWorkshop(
   workshop: WorkshopBuildingType,
 ): readonly WorkshopRecipeDefinition[] {
@@ -292,15 +280,15 @@ export function getRecipesForWorkshop(
 }
 
 /**
- * Queue slots across Lv.1..10 for all 7 unified Recipe-Queue Workshops.
+ * Queue slots across Lv.1..10 for all 7 unified Recipe-Queue Workshops (`6 -> 12`).
  */
 const WORKSHOP_QUEUE_CAP_TABLE: readonly number[] = [
-  0, 4, 5, 6, 6, 7, 7, 8, 8, 9, 10,
+  0, 6, 6, 7, 7, 8, 9, 10, 10, 11, 12,
 ];
 
-/** Maximum simultaneous workshop queue slots unlocked at max building level (Lv.10 = 10). */
+/** Maximum simultaneous workshop queue slots unlocked at max building level (Lv.10 = 12). */
 export const WORKSHOP_MAX_QUEUE_SLOTS: number =
-  WORKSHOP_QUEUE_CAP_TABLE[WORKSHOP_QUEUE_CAP_TABLE.length - 1] ?? 10;
+  WORKSHOP_QUEUE_CAP_TABLE[WORKSHOP_QUEUE_CAP_TABLE.length - 1] ?? 12;
 
 /**
  * Returns the minimum building level (`1..10`) required to unlock 0-based queue `slotIndex`.

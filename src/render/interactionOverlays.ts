@@ -23,6 +23,7 @@ import {
   isBuildingStorageFull,
   isCollectibleBuildingType,
   isDirectionalChainPathType,
+  isLivestockBuildingType,
   isSeedUnlockedForTownHall,
   isTwoByTwoPathType,
   isValidStorableItemId,
@@ -132,8 +133,10 @@ function summarizeCollectibleCrate(building: PlacedBuilding): CollectibleCrateSu
   const rawFillRatio = curUnits / capUnits;
   const storageFull = isBuildingStorageFull(building) || rawFillRatio >= 0.999;
   const fillRatio = storageFull ? 1 : Math.min(0.9989, rawFillRatio);
+  const isLivestockPen = isLivestockBuildingType(building.type);
 
-  if (fillRatio < 0.5) return null;
+  // Option A livestock pens emit a clear collect bubble for any completed waiting batch
+  if (!isLivestockPen && fillRatio < 0.5) return null;
 
   const collectTier: WorldCollectBubbleTier = storageFull
     ? 'full'

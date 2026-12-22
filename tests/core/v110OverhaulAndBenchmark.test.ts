@@ -10,9 +10,11 @@ import {
   RPG_INVENTORY_STANDARD_STACK_SIZE,
   applyElapsedTrueTime,
   calculateCoreMaterialCaps,
+  collectBuildingItem,
   computeCharterRotationIndex,
-  computePenHourlyYields,
+  computeFillWorkshopQueuePlan,
   countUsedRpgInventorySlots,
+  depotFamilyForBuildingOutput,
   deserializeTownState,
   executeCharterOrder,
   generateCharterBoard,
@@ -25,11 +27,13 @@ import {
   livestockPenVisualScaleForLevel,
   maxWorkersForBuildingLevel,
   plantAllFarmBeds,
+  primaryYieldPerCycleForLevel,
+  queueWorkshopRecipe,
+  secondaryYieldPerTriggerForLevel,
   serializeTownEnvelopeFromStateJson,
   serializeTownState,
-  setFarmAutoReplant,
   setTownHallLevelDev,
-  setWorkshopStandingOrder,
+  workshopQueueCapacityForLevel,
   type EngineActionResult,
   type PlacedBuilding,
   type TownState,
@@ -109,7 +113,6 @@ function buildMaxCapTh10Town(): TownState {
         workerArrived: true,
         ...(type === 'FARM_PLOT'
           ? {
-              autoReplant: true,
               waterCurrent: 170,
               waterTrip: null,
               cropBeds: Array.from({ length: 11 }, (_, i) => ({
@@ -130,21 +133,15 @@ function buildMaxCapTh10Town(): TownState {
               },
             }
           : {}),
-        ...(type === 'SAWMILL'
-          ? { craftQueue: [], standingRecipeId: 'SAW_MILLED_LUMBER' as const }
-          : type === 'STONEMASON'
-            ? { craftQueue: [], standingRecipeId: 'CARVE_CUT_STONE' as const }
-            : type === 'LOOM'
-              ? { craftQueue: [], standingRecipeId: 'WEAVE_CLOTH' as const }
-              : type === 'WINDMILL'
-                ? { craftQueue: [], standingRecipeId: 'MILL_FLOUR' as const }
-                : type === 'BAKERY'
-                  ? { craftQueue: [], standingRecipeId: 'BAKE_BREAD' as const }
-                  : type === 'DAIRY'
-                    ? { craftQueue: [], standingRecipeId: 'AGE_CHEESE' as const }
-                    : type === 'SMOKEHOUSE'
-                      ? { craftQueue: [], standingRecipeId: 'SMOKE_FISH' as const }
-                      : {}),
+        ...(type === 'SAWMILL' ||
+        type === 'STONEMASON' ||
+        type === 'LOOM' ||
+        type === 'WINDMILL' ||
+        type === 'BAKERY' ||
+        type === 'DAIRY' ||
+        type === 'SMOKEHOUSE'
+          ? { craftQueue: [] }
+          : {}),
       };
       replaceTile(host.row, host.col, b);
       placedCount += 1;
@@ -301,16 +298,16 @@ describe('v1.1.0 Homestead Overhaul Regression & Max-Cap TH10 CPU Benchmark', ()
     const mill = migrated.tiles.find((t) => t.building?.id === 'b_mill_v6')!.building!;
     expect(mill.storedItems).toEqual({ FLOUR: 10 });
     expect(mill.craftQueue ?? []).toHaveLength(0);
-    // Coop converted to breeding-free pen timer
+    // Coop converted to breeding-free Option A pen timer (paused at 0 while EGG: 20 waits!)
     const coop = migrated.tiles.find((t) => t.building?.id === 'b_coop_v6')!.building!;
     expect(coop.livestock).toEqual({
       species: 'CHICKEN',
       cycleSecondsElapsed: 0,
       yieldCycleCounter: 0,
     });
-    // Sawmill defaulted Standing Order ON
+    // Legacy standingRecipeId silently stripped on deserialize (v1.1.2 active check-in rule)
     const saw = migrated.tiles.find((t) => t.building?.id === 'b_saw_v6')!.building!;
-    expect(saw.standingRecipeId).toBe('SAW_MILLED_LUMBER');
+    expect('standingRecipeId' in saw).toBe(false);
     // Decoupled seedPouch uses 0 bag slots & new stack sizes
     expect(countUsedRpgInventorySlots({ SEED_WHEAT: 999 }, {})).toBe(0);
     expect(RPG_INVENTORY_BULK_STACK_SIZE).toBe(100);
@@ -318,7 +315,7 @@ describe('v1.1.0 Homestead Overhaul Regression & Max-Cap TH10 CPU Benchmark', ()
     expect(POND_MAX_FISH).toBe(10);
   });
 
-  it('verifies breeding-free livestock yields, compact 8x8/10x10 footprints, and visual scale parity', () => {
+  it('verifies breeding-free Option A livestock single-batch yields, manual collect gate, compact 8x8/10x10 footprints, and visual scale parity', () => {
     expect([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((lv) => herdCountForPenLevel(lv))).toEqual([
       2, 3, 4, 4, 5, 5, 6, 6, 7, 8,
     ]);
@@ -330,17 +327,89 @@ describe('v1.1.0 Homestead Overhaul Regression & Max-Cap TH10 CPU Benchmark', ()
     }
     expect(livestockPenVisualScaleForLevel(4)).toBeCloseTo(0.8, 4);
     expect(livestockPenVisualScaleForLevel(6)).toBeCloseTo(10 / 12, 4);
-    expect(computePenHourlyYields('CHICKEN', 5).primaryPerHour).toBe(40);
-    expect(computePenHourlyYields('CHICKEN', 5).secondaryPerHour).toBeCloseTo(6.67, 1);
-    expect(computePenHourlyYields('SHEEP', 5).primaryPerHour).toBe(45);
-    expect(computePenHourlyYields('SHEEP', 10).primaryPerHour).toBe(72);
-    expect(computePenHourlyYields('COW', 5).primaryPerHour).toBe(20);
-    expect(computePenHourlyYields('COW', 5).secondaryPerHour).toBe(5);
-    expect(computePenHourlyYields('PIG', 5).primaryPerHour).toBe(30);
-    expect(computePenHourlyYields('PIG', 10).primaryPerHour).toBe(48);
+
+    // Zero auto-hauling on all 4 livestock pens
+    expect(depotFamilyForBuildingOutput('CHICKEN_COOP')).toBeNull();
+    expect(depotFamilyForBuildingOutput('SHEEP_PASTURE')).toBeNull();
+    expect(depotFamilyForBuildingOutput('COW_PASTURE')).toBeNull();
+    expect(depotFamilyForBuildingOutput('PIG_PEN')).toBeNull();
+
+    // Generous Option A single-batch yields (guaranteed secondary meat on Coop/Cow)
+    expect(primaryYieldPerCycleForLevel('CHICKEN', 5)).toBe(20);
+    expect(secondaryYieldPerTriggerForLevel('CHICKEN', 5)).toBe(5);
+    expect(primaryYieldPerCycleForLevel('SHEEP', 5)).toBe(25);
+    expect(primaryYieldPerCycleForLevel('SHEEP', 10)).toBe(40);
+    expect(primaryYieldPerCycleForLevel('COW', 5)).toBe(20);
+    expect(secondaryYieldPerTriggerForLevel('COW', 5)).toBe(5);
+    expect(primaryYieldPerCycleForLevel('PIG', 5)).toBe(25);
+    expect(primaryYieldPerCycleForLevel('PIG', 10)).toBe(40);
+
+    // Verify 1-batch gate: 16h elapsed produces EXACTLY 1 batch and pauses at 0 until player collects
+    const t0 = 1_765_000_000_000;
+    const base = setTownHallLevelDev(
+      generateInitialTownState({ worldSeed: 5151, populateWilderness: false, initialTrueTimestampMillis: t0 }),
+      5,
+    );
+    const grass = base.tiles.find((t) => t.terrain === 'GRASS' && !t.building)!;
+    const withCoop: TownState = {
+      ...base,
+      pantryRations: 100,
+      inventory: { WOOD: 500, STONE: 500, WHEAT: 100 },
+      tiles: base.tiles.map((t) =>
+        t.row === grass.row && t.col === grass.col
+          ? {
+              ...t,
+              building: {
+                id: 'b_coop_gate',
+                type: 'CHICKEN_COOP',
+                row: t.row,
+                col: t.col,
+                level: 5,
+                assignedWorkers: 1,
+                workerArrived: true,
+                customName: '',
+                productionProgress: 0,
+                storedItems: {},
+                cycleSecondsElapsed: 0,
+                microRow: t.row * 10,
+                microCol: t.col * 10,
+                rotated: false,
+                isUnderConstruction: false,
+                constructionSecondsRemaining: 0,
+                constructionSecondsTotal: 0,
+                isUpgrading: false,
+                livestock: { species: 'CHICKEN', cycleSecondsElapsed: 0, yieldCycleCounter: 0 },
+              },
+            }
+          : t,
+      ),
+    };
+    const after16h = okState(
+      applyElapsedTrueTime(withCoop, t0 + 57_600_000, {
+        fastOfflineCatchup: true,
+        useFastTravelHeuristic: true,
+      }),
+    );
+    const coopAfter = after16h.tiles.find((t) => t.building?.id === 'b_coop_gate')!.building!;
+    expect(coopAfter.storedItems).toEqual({ EGG: 20, CHICKEN_MEAT: 5 });
+    expect(coopAfter.livestock?.cycleSecondsElapsed).toBe(0);
+    expect(coopAfter.livestock?.yieldCycleCounter).toBe(1);
+
+    // Collect both outputs -> next 15m batch runs cleanly!
+    let cleared = okState(collectBuildingItem(after16h, grass.row, grass.col, 'EGG'));
+    cleared = okState(collectBuildingItem(cleared, grass.row, grass.col, 'CHICKEN_MEAT'));
+    const nextBatch = okState(
+      applyElapsedTrueTime(cleared, cleared.lastTrueTimestampMillis + 900_000, {
+        fastOfflineCatchup: true,
+        useFastTravelHeuristic: true,
+      }),
+    );
+    const coopNext = nextBatch.tiles.find((t) => t.building?.id === 'b_coop_gate')!.building!;
+    expect(coopNext.storedItems).toEqual({ EGG: 20, CHICKEN_MEAT: 5 });
+    expect(coopNext.livestock?.yieldCycleCounter).toBe(2);
   });
 
-  it('supports Workshop Standing Orders (core cap & 2-free-slot RPG bag reserve), Farm Plant All / Harvest All / Auto-Replant, and 6h Charter Orders', () => {
+  it('enforces Active Check-In rule on Workshops (no infinite standing orders, atomic Fill Queue) and Farms (no Auto-Replant), plus 6h Charter Orders', () => {
     const t0 = 1_765_000_000_000;
     let state = setTownHallLevelDev(
       generateInitialTownState({ worldSeed: 4040, populateWilderness: false, initialTrueTimestampMillis: t0 }),
@@ -375,7 +444,6 @@ describe('v1.1.0 Homestead Overhaul Regression & Max-Cap TH10 CPU Benchmark', ()
               constructionSecondsTotal: 0,
               isUpgrading: false,
               craftQueue: [],
-              standingRecipeId: 'SAW_MILLED_LUMBER',
             },
           };
         }
@@ -401,7 +469,6 @@ describe('v1.1.0 Homestead Overhaul Regression & Max-Cap TH10 CPU Benchmark', ()
               constructionSecondsTotal: 0,
               isUpgrading: false,
               craftQueue: [],
-              standingRecipeId: null,
             },
           };
         }
@@ -439,16 +506,12 @@ describe('v1.1.0 Homestead Overhaul Regression & Max-Cap TH10 CPU Benchmark', ()
         STONE: 500,
         WHEAT: 200,
         FLOUR: 100,
-        // Leave only 1 free RPG Bag slot (TH5 cap = 25 -> 24 used) so Bakery standing order pauses!
-        CORN: 2300,
       },
       seedPouch: { SEED_WHEAT: 20 },
     };
 
-    // Enable Bakery Standing Order (Bread) while only 1 free slot exists -> must NOT craft!
-    state = okState(setWorkshopStandingOrder(state, g1.row, g1.col, 'BAKE_BREAD'));
+    // Unqueued Sawmill & Bakery MUST remain idle even after 15m (no infinite Standing Orders)
     state = okState(plantAllFarmBeds(state, g2.row, g2.col, 'SEED_WHEAT'));
-    state = okState(setFarmAutoReplant(state, g2.row, g2.col, true));
     expect(getSeedCount(state.seedPouch, 'SEED_WHEAT')).toBe(16);
 
     const after15m = okState(
@@ -461,14 +524,43 @@ describe('v1.1.0 Homestead Overhaul Regression & Max-Cap TH10 CPU Benchmark', ()
     const bakAfter = after15m.tiles.find((t) => t.building?.id === 'b_bak_so')!.building!;
     const farmAfter = after15m.tiles.find((t) => t.building?.id === 'b_farm_ergo')!.building!;
 
-    expect(getItemCount(sawAfter.storedItems, 'MILLED_LUMBER')).toBeGreaterThan(0);
-    // 24/25 bag used -> 1 free slot < 2 reserved -> Bakery Auto-Maintain paused safely
+    expect(getItemCount(sawAfter.storedItems, 'MILLED_LUMBER')).toBe(0);
     expect(getItemCount(bakAfter.storedItems, 'BREAD')).toBe(0);
-    // Farm Auto-Replant consumed seeds & grew multiple Wheat waves!
-    expect(getSeedCount(after15m.seedPouch, 'SEED_WHEAT')).toBeLessThan(16);
+    // Farm Plot grew exactly 1 wave, deposited Wheat, and returned all 4 beds cleanly to empty soil (0 auto-replant!)
+    // Seed count is >= 16 (may include deterministic hybrid seed returns on harvest, never subtracted for replant)
+    expect(getSeedCount(after15m.seedPouch, 'SEED_WHEAT')).toBeGreaterThanOrEqual(16);
+    expect(getSeedCount(after15m.seedPouch, 'SEED_WHEAT')).toBeLessThanOrEqual(20);
     expect(getItemCount(farmAfter.storedItems, 'WHEAT')).toBeGreaterThan(0);
+    expect(farmAfter.cropBeds!.every((bed) => bed.seedId === null)).toBe(true);
 
-    const harvested = okState(harvestAllFarmBeds(after15m, g2.row, g2.col));
+    // Atomic Fill Queue queues exact min(openSlots, affordableBatches) on Sawmill Lv.4 (7 slots)
+    const sawBld = after15m.tiles.find((t) => t.building?.id === 'b_saw_so')!.building!;
+    const fillPlan = computeFillWorkshopQueuePlan(after15m, sawBld, 'SAW_MILLED_LUMBER');
+    expect(fillPlan.slots).toBe(workshopQueueCapacityForLevel(4));
+    expect(fillPlan.slots).toBe(7);
+    const queuedState = okState(
+      queueWorkshopRecipe(after15m, g0.row, g0.col, 'SAW_MILLED_LUMBER', { fillQueue: true }),
+    );
+    const sawQueued = queuedState.tiles.find((t) => t.building?.id === 'b_saw_so')!.building!;
+    expect(sawQueued.craftQueue?.length).toBe(7);
+
+    // Partial-batch Fill Queue parity: Lv.4 Sawmill (batchMultiplier=4 -> 36 WOOD/slot, 9 WOOD base) with 81 WOOD queues 2 full + 1 partial slot
+    const tightWoodState: TownState = {
+      ...after15m,
+      inventory: { ...after15m.inventory, WOOD: 81 },
+    };
+    const partialPlan = computeFillWorkshopQueuePlan(tightWoodState, sawBld, 'SAW_MILLED_LUMBER');
+    expect(partialPlan.slots).toBe(3);
+    const partialQueued = okState(
+      queueWorkshopRecipe(tightWoodState, g0.row, g0.col, 'SAW_MILLED_LUMBER', { fillQueue: true }),
+    );
+    const sawPartial = partialQueued.tiles.find((t) => t.building?.id === 'b_saw_so')!.building!;
+    expect(sawPartial.craftQueue?.length).toBe(3);
+    expect(sawPartial.craftQueue!.map((s) => s.batchCount)).toEqual([4, 4, 1]);
+    expect(sawPartial.craftQueue!.reduce((acc, s) => acc + s.outputQty, 0)).toBe(partialPlan.totalOutputQty);
+    expect(getItemCount(partialQueued.inventory, 'WOOD')).toBe(0);
+
+    const harvested = okState(harvestAllFarmBeds(queuedState, g2.row, g2.col));
     expect(getItemCount(harvested.inventory, 'WHEAT')).toBeGreaterThan(200);
 
     // Charter Board 6h deterministic rotation & fulfillment
@@ -504,6 +596,60 @@ describe('v1.1.0 Homestead Overhaul Regression & Max-Cap TH10 CPU Benchmark', ()
       });
       expect(baseCaps.WOOD).toBeGreaterThan(0);
     }
+
+    // Legacy v7 save containing autoReplant:true, standingRecipeId, and livestock crate output > 0 migrates cleanly
+    const legacyV7 = {
+      ...state,
+      tiles: state.tiles.map((t) => {
+        if (t.row === g0.row && t.col === g0.col && t.building) {
+          return { ...t, building: { ...t.building, standingRecipeId: 'SAW_MILLED_LUMBER' } };
+        }
+        if (t.row === g2.row && t.col === g2.col && t.building) {
+          return { ...t, building: { ...t.building, autoReplant: true } };
+        }
+        if (t.row === grass[3]!.row && t.col === grass[3]!.col) {
+          return {
+            ...t,
+            building: {
+              id: 'b_sheep_v7',
+              type: 'SHEEP_PASTURE',
+              row: t.row,
+              col: t.col,
+              level: 3,
+              assignedWorkers: 1,
+              customName: '',
+              productionProgress: 0.5,
+              storedItems: { WOOL: 12 },
+              cycleSecondsElapsed: 0,
+              microRow: t.row * 10,
+              microCol: t.col * 10,
+              rotated: false,
+              isUnderConstruction: false,
+              constructionSecondsRemaining: 0,
+              constructionSecondsTotal: 0,
+              isUpgrading: false,
+              livestock: {
+                species: 'SHEEP',
+                cycleSecondsElapsed: 600,
+                yieldCycleCounter: 2,
+              },
+            },
+          };
+        }
+        return t;
+      }),
+    };
+    const migratedV7 = deserializeTownState(
+      JSON.stringify({ saveVersion: 7, savedAtMillis: t0, state: legacyV7 }),
+    )!;
+    const mSaw = migratedV7.tiles.find((t) => t.building?.id === 'b_saw_so')!.building!;
+    const mFarm = migratedV7.tiles.find((t) => t.building?.id === 'b_farm_ergo')!.building!;
+    const mSheep = migratedV7.tiles.find((t) => t.building?.id === 'b_sheep_v7')!.building!;
+    expect('standingRecipeId' in mSaw).toBe(false);
+    expect('autoReplant' in mFarm).toBe(false);
+    expect(mSheep.storedItems).toEqual({ WOOL: 12 });
+    expect(mSheep.livestock?.cycleSecondsElapsed).toBe(0);
+    expect(mSheep.livestock?.yieldCycleCounter).toBe(2);
   });
 
   it('meets <5 ms median Worker CPU budget on max-cap TH10 town across 45s, 300s, 30m, 16h, and 7d', () => {

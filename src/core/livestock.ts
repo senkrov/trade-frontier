@@ -1,12 +1,13 @@
 /**
- * Trade Frontier v1.1.0 — Breeding-Free, Zero-Trough 4-Species Livestock Ranching.
+ * Trade Frontier v1.1.2 — Breeding-Free, Zero-Trough 4-Species Livestock Ranching (Option A).
  *
- * Every operational staffed pen runs 1 deterministic pen-level cycle timer via zero-input
- * pasture grazing (never stalls on empty troughs, zero breeding/baby/lifespan clutter):
- * - CHICKEN (`CHICKEN_COOP`, TH3, 15m): 2×herd Eggs + 1×herd Chicken Meat every 3rd cycle
- * - SHEEP   (`SHEEP_PASTURE`, TH3, 20m): 2×herd Wool (Lv.1–4) / 3×herd Wool (Lv.5–10)
- * - COW     (`COW_PASTURE`, TH5, 30m): 2×herd Milk + 1×herd Beef every 2nd cycle
- * - PIG     (`PIG_PEN`, TH7, 30m): 3×herd Pork ongoing
+ * Every operational staffed pen runs 1 deterministic batch cycle while its output crate is empty,
+ * deposits a generous dual/primary batch yield, then pauses at `Ready to Collect` (`cycleSecondsElapsed = 0`)
+ * until the player collects (haulers never auto-drain livestock pens):
+ * - CHICKEN (`CHICKEN_COOP`, TH3, 15m): 4×herd Eggs + 1×herd Chicken Meat every batch
+ * - SHEEP   (`SHEEP_PASTURE`, TH3, 20m): 3×herd Wool (Lv.1–4) / 5×herd Wool (Lv.5–10)
+ * - COW     (`COW_PASTURE`, TH5, 30m): 4×herd Milk + 1×herd Beef every batch
+ * - PIG     (`PIG_PEN`, TH7, 30m): 5×herd Pork per batch
  */
 
 import type { StorableItemId } from './items';
@@ -51,12 +52,12 @@ export const LIVESTOCK_SPECS: Readonly<
     displayName: 'Chicken',
     pluralName: 'Chickens',
     unlockTownHallLevel: 3,
-    cycleSeconds: 900, // 15m (4 cycles/hr) -> Lv.5: 40 Egg/hr + 6.7 Chicken/hr
+    cycleSeconds: 900, // 15m single batch -> Lv.5: 20 Egg + 5 Chicken Meat, Lv.10: 32 Egg + 8 Meat
     primaryYieldItem: 'EGG',
-    primaryYieldPerMemberBase: 2,
+    primaryYieldPerMemberBase: 4,
     secondaryYieldItem: 'CHICKEN_MEAT',
     secondaryYieldPerMember: 1,
-    secondaryEveryCycles: 3,
+    secondaryEveryCycles: 1,
     adultModelId: 'livestock_chicken',
   },
   SHEEP: {
@@ -64,11 +65,11 @@ export const LIVESTOCK_SPECS: Readonly<
     displayName: 'Sheep',
     pluralName: 'Sheep',
     unlockTownHallLevel: 3,
-    cycleSeconds: 1_200, // 20m (3 cycles/hr) -> Lv.1: 12 Wool/hr, Lv.5: 45 Wool/hr, Lv.10: 72 Wool/hr
+    cycleSeconds: 1_200, // 20m single batch -> Lv.1: 6 Wool, Lv.5: 25 Wool, Lv.10: 40 Wool
     primaryYieldItem: 'WOOL',
-    primaryYieldPerMemberBase: 2,
+    primaryYieldPerMemberBase: 3,
     primaryBoostLevel: 5,
-    primaryYieldPerMemberBoosted: 3,
+    primaryYieldPerMemberBoosted: 5,
     secondaryYieldItem: null,
     secondaryYieldPerMember: 0,
     secondaryEveryCycles: 0,
@@ -79,12 +80,12 @@ export const LIVESTOCK_SPECS: Readonly<
     displayName: 'Dairy Cow',
     pluralName: 'Cows',
     unlockTownHallLevel: 5,
-    cycleSeconds: 1_800, // 30m (2 cycles/hr) -> Lv.5: 20 Milk/hr + 5 Beef/hr, Lv.10: 32 Milk/hr + 8 Beef/hr
+    cycleSeconds: 1_800, // 30m single batch -> Lv.5: 20 Milk + 5 Beef, Lv.10: 32 Milk + 8 Beef
     primaryYieldItem: 'MILK',
-    primaryYieldPerMemberBase: 2,
+    primaryYieldPerMemberBase: 4,
     secondaryYieldItem: 'BEEF',
     secondaryYieldPerMember: 1,
-    secondaryEveryCycles: 2,
+    secondaryEveryCycles: 1,
     adultModelId: 'livestock_cow',
   },
   PIG: {
@@ -92,9 +93,9 @@ export const LIVESTOCK_SPECS: Readonly<
     displayName: 'Pig',
     pluralName: 'Pigs',
     unlockTownHallLevel: 7,
-    cycleSeconds: 1_800, // 30m (2 cycles/hr) -> Lv.5: 30 Pork/hr, Lv.10: 48 Pork/hr
+    cycleSeconds: 1_800, // 30m single batch -> Lv.7: 30 Pork, Lv.10: 40 Pork
     primaryYieldItem: 'PORK',
-    primaryYieldPerMemberBase: 3,
+    primaryYieldPerMemberBase: 5,
     secondaryYieldItem: null,
     secondaryYieldPerMember: 0,
     secondaryEveryCycles: 0,

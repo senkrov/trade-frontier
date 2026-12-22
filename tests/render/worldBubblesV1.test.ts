@@ -138,9 +138,13 @@ describe('v1.0 World Action Bubbles — 50% / 75% / 100% Collect Tiers & Empty F
     sub50 = setBuildingStoredItems(sub50, bakery!.id, { BREAD: below50Bread });
     sub50 = setBuildingStoredItems(sub50, coopOrPen!.id, { [penItem]: below50Pen });
 
+    // Non-livestock buildings suppress collect bubbles below 50%; Option A livestock pens ALWAYS emit a collect bubble for any waiting batch
     expect(
       collectWorldActionBubbles(sub50, null).filter((b) => b.kind === 'collect'),
-    ).toHaveLength(0);
+    ).toHaveLength(1);
+    expect(
+      collectWorldActionBubbles(sub50, null).find((b) => b.kind === 'collect')?.buildingId,
+    ).toBe(coopOrPen!.id);
 
     // 2. 50%..74% crate fill -> collectTier: 'ready', isFull: false
     const filled50 = fillActiveProducersDev(state, 0.5);

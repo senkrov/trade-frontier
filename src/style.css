@@ -10991,7 +10991,7 @@ html.is-kb-open .modal-backdrop {
 
 .insp-queue-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 5px;
   flex-shrink: 0;
 }
@@ -12472,10 +12472,24 @@ html.is-kb-open .modal-backdrop {
   font-weight: 700;
 }
 
+.insp-recipe-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
 .insp-split-right .insp-recipe-btn {
-  min-width: 68px;
+  min-width: 54px;
   min-height: 36px;
-  padding: 5px 12px;
+  padding: 5px 10px;
+  justify-content: center;
+}
+
+.insp-split-right .insp-recipe-fill-btn {
+  min-width: 56px;
+  min-height: 36px;
+  padding: 5px 9px;
   justify-content: center;
 }
 
