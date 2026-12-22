@@ -10,15 +10,31 @@
    - `src/core/` is pure, deterministic, renderer-agnostic TypeScript (no imports from `three`, DOM, or Capacitor) tested via Vitest (`npm test`).
    - `src/ui/` uses modular DOM/CSS — do not introduce React, Vue, or external UI frameworks.
 2. **Git & Commit Standards:**
-   - Remote: `https://github.com/senkrov/trade-frontier.git` (SHA-256 object format, default branch `master`).
-   - Author commits as `Nev Senkrov <nev@senkrov.com>` and end every commit message with `Model: <Exact Model Name>` trailer line(s).
-   - Run `npm test` and `npm run build` locally before pushing.
-   - Keep secrets, `.dev.vars`, `.wrangler/`, `local.properties`, keystores (`*.jks`, `*.keystore`), `.tmp/`, `reference/`, and `*.apk` untracked.
-3. **CI/CD & Releases (`docs/DEPLOYMENT.md`):**
-   - **Web (`https://tf.senkrov.com`):** Pushing `master` triggers `.github/workflows/deploy.yml` (`npm ci` -> `npm test` -> `npm run build` -> `cloudflare/wrangler-action@v4`).
-   - **Android (`TradeFrontier-v<version>.apk`):** Pushing `master` triggers `.github/workflows/android-ci.yml` (`npm run cap:sync` -> `testReleaseUnitTest` -> `lintRelease` -> signed `assembleRelease` -> `apksigner verify` -> 16 KB ELF alignment check -> artifact upload, plus automatic GitHub Release creation on new `v<version>` tags). Do not build local APKs unless requested.
-   - **Version Bumps:** Update `"version"` in `package.json`, `TRADE_FRONTIER_VERSION` in `src/core/`, and both `versionCode` (increment integer) and `versionName` in `android/app/build.gradle`.
+   - Remote: `https://github.com/senkrov/trade-frontier.git` (SHA-256 object format, default branch `master`, lowercase GitHub owner `senkrov`).
+   - Commit identity: `senkrov <nev@senkrov.com>` and end every commit message with `Model: <exact active model name>` trailer line(s) (e.g., `Model: Gemini Helium`).
+   - Never run `git commit` or `git push` unless explicitly authorized by the user's prompt; never force-push (`--force` or `--force-with-lease`).
+   - Keep secrets, `.dev.vars`, `.wrangler/`, `local.properties`, `.env*`, keystores (`*.jks`, `*.keystore`), `.tmp/`, `reference/`, `dist/`, `*.apk`, `*.aab`, and log/temp files untracked.
+3. **Autonomous Mobile CI/CD & Live Ops Workflow (`docs/DEPLOYMENT.md`):**
+   - **Pre-commit verification gate:** `npm test` and `npm run build` (strict client + Worker `tsc` + Vite build) must both pass with zero errors before any commit.
+   - **Worker CPU invariant:** All Cloudflare Worker routes and simulation catch-up paths must stay `<10 ms` CPU on Workers Free, with `nodejs_compat` kept disabled in `wrangler.jsonc`.
+   - **Phone storage constraint (`sm-s948u1`):** Never install Android SDK, NDK, or Gradle toolchains locally or build local APKs unless explicitly requested—delegate APK compilation, signing, 16 KB (`0x4000`) ELF alignment checks, and Cloudflare Worker deploys to GitHub Actions.
+   - **Workflow triggers (both on `push` to `master` and `workflow_dispatch`; no manual tag push required):**
+     - **`.github/workflows/deploy.yml` (`Deploy`):** Clones SHA-256 `master`, runs `npm ci`, `npm test`, and `npm run build` on Node 22, then deploys Worker + `./dist` assets to `https://tf.senkrov.com` via `cloudflare/wrangler-action@v4`.
+     - **`.github/workflows/android-ci.yml` (`Android Release`):** Clones SHA-256 `master`, runs `npm ci` and `npm run cap:sync`, sets up JDK 21 + Android SDK 35, signs via repository secrets, runs `testReleaseUnitTest`, `lintRelease`, `assembleRelease`, `apksigner verify`, and `python3 tools/qa/check_elf_alignment.py`, uploads `TradeFrontier-v<version>.apk`, and creates/pushes tag `v<version>` + GitHub Release automatically whenever `v<version>` does not yet exist (`workflow_dispatch` clobbers the asset if the release already exists).
+   - **Atomic release version-bump checklist (`vX.Y.Z`):** Update all three together before committing:
+     1. `package.json` → `"version": "X.Y.Z"`
+     2. `src/core/apiTypes.ts` → `export const TRADE_FRONTIER_VERSION = 'X.Y.Z';` (re-exported as `APP_VERSION` in `src/ui/settingsStore.ts` and shared by client UI, `X-TF-App-Version`, and `worker/src/app.ts`)
+     3. `android/app/build.gradle` → increment integer `versionCode` (+1) and update `versionName "X.Y.Z"`
    - **D1 Migrations:** Apply any new idempotent `migrations/*.sql` remotely (`npx wrangler d1 execute trade-frontier-db --remote --file migrations/<file>.sql`) before pushing Worker code that depends on the schema change.
+   - **End-to-end automated ship sequence (only when prompt authorizes deploying/releasing):**
+     1. Review `git status --short`, stage intended files only (never blind `git add -A`), commit to `master` with `Model: <exact active model name>` trailer, and `git push origin master` (no manual tag push—`android-ci.yml` creates `v<version>`).
+     2. Watch CI runs via `gh run list -R senkrov/trade-frontier --limit 4` and `gh run watch <run-id> -R senkrov/trade-frontier --exit-status` until green (inspecting `gh run view <run-id> --log-failed` immediately on any failure).
+     3. Run `node tools/cf_deploy_helper.mjs smoke` against `https://tf.senkrov.com` to confirm live bundle hash parity, `/api/health` + D1 readiness, asset byte integrity, and throwaway register/delete lifecycle.
+   - **Live D1 feedback & telemetry triage (read-only; source `~/.bashrc` if Cloudflare env vars are unset in a subshell; requires token `Account: D1: Read` scope):**
+     - `node tools/feedback_inbox.mjs queries` — print SQL and decode helpers.
+     - `npx wrangler d1 execute trade-frontier-db --remote --json --command "SELECT status, COUNT(*) AS cnt FROM player_feedback GROUP BY status;"`
+     - `npx wrangler d1 execute trade-frontier-db --remote --json --command "SELECT id, mayor_name, category, message, status, app_version, has_screenshot, client_info_json, town_snapshot_json, created_at_ms FROM player_feedback ORDER BY created_at_ms DESC LIMIT 50;"`
+     - Decode screenshots into `.tmp/feedback/`: `mkdir -p .tmp/feedback && npx wrangler d1 execute trade-frontier-db --remote --json --command "SELECT id, feedback_id, mime_type, width, height, size_bytes, data_base64 FROM player_feedback_images WHERE feedback_id = '<ID>';" > .tmp/feedback/raw.json && node tools/feedback_inbox.mjs decode .tmp/feedback/raw.json`
 
 ---
 

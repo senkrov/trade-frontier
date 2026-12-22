@@ -255,7 +255,14 @@ export function createWorkerApp(
             serverNowMs,
             clientMeta,
           );
-          return withTownJsonResponse(payload, 200, origin);
+          if (payload.town) {
+            return withTownJsonResponse(
+              { ...payload, town: payload.town },
+              200,
+              origin,
+            );
+          }
+          return jsonResponse(payload, 200, origin);
         }
 
         // Real-time WebSocket upgrade authenticated via single-use ticket issued by POST /api/events/ticket

@@ -2210,9 +2210,9 @@ async function bootstrap(): Promise<void> {
 
   const landing = new LandingOverlay({
     onSignIn: async (mayorName, password) => {
-      const auth = await sync.api.login({ mayorName, password });
-      sync.applyAuthResponse(auth);
-      enterLiveTown(auth.town.state, auth.town);
+      const auth = await sync.api.login({ mayorName, password, includeTown: false });
+      const town = await sync.completeAuthSession(auth);
+      enterLiveTown(town.state, town);
     },
     onRegister: async (mayorName, password) => {
       const auth = await sync.api.register({ mayorName, password });

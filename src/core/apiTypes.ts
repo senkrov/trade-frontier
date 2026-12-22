@@ -30,7 +30,7 @@ export interface ApiErrorResponse {
   readonly message: string;
 }
 
-export const TRADE_FRONTIER_VERSION = '1.0.0';
+export const TRADE_FRONTIER_VERSION = '1.0.1';
 
 /** Mayor name granted access to the in-game Dev fast-track menu & endpoints. */
 export const DEV_MAYOR_NAME = 'Nev';
@@ -80,6 +80,16 @@ export interface AuthRegisterRequest {
 export interface AuthLoginRequest {
   readonly mayorName: string;
   readonly password: string;
+  /** Optional flag; defaults to `true` so legacy v1.0.0 clients still receive `town`. Pass `false` to skip `syncTown()` during login. */
+  readonly includeTown?: boolean;
+}
+
+export interface AuthSessionResponse {
+  readonly ok: true;
+  readonly token: string;
+  readonly expiresAt: number;
+  readonly account: AccountSummary;
+  readonly town?: TownSyncResponse;
 }
 
 export interface AuthResponse {

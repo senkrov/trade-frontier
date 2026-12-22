@@ -7,6 +7,7 @@ import {
   type AuthLogoutResponse,
   type AuthMeResponse,
   type AuthResponse,
+  type AuthSessionResponse,
   type DeleteAccountResponse,
   type MayorNameCheckResponse,
 } from '../../src/core/apiTypes';
@@ -30,7 +31,7 @@ import {
   isRecord,
   isSqliteConstraintError,
 } from './http';
-import { loadAndStepTown, syncTown } from './townService';
+import { syncTown } from './townService';
 import {
   rowToAccountSummary,
   type AccountRow,
@@ -304,13 +305,17 @@ export async function handleLogin(
   clientIp: string,
   serverNowMs: number,
   clientMeta: ClientMeta = { platform: 'web', appVersion: null },
-): Promise<AuthResponse> {
+): Promise<AuthSessionResponse> {
   if (!isRecord(body)) {
     throw new HttpError(400, 'INVALID_JSON', 'Login body must be a JSON object.');
   }
 
   const mayorName = validateMayorName(body.mayorName);
   const password = validatePassword(body.password);
+  if (body.includeTown !== undefined && typeof body.includeTown !== 'boolean') {
+    throw new HttpError(400, 'INVALID_JSON', 'Field "includeTown" must be a boolean.');
+  }
+  const includeTown = body.includeTown !== false;
 
   const userThrottleKey = `mayor:${mayorName.toLowerCase()}`;
   const ipThrottleKey = `ip:${clientIp}`;
@@ -375,6 +380,14 @@ export async function handleLogin(
     last_login_at: serverNowMs,
     last_seen_at: serverNowMs,
   });
+  if (!includeTown) {
+    return {
+      ok: true,
+      token,
+      expiresAt,
+      account,
+    };
+  }
   const town = await syncTown(db, account, serverNowMs);
 
   return {
@@ -442,12 +455,18 @@ export async function handleAuthMe(
   auth: AuthContext,
   serverNowMs: number,
 ): Promise<AuthMeResponse> {
-  const loaded = await loadAndStepTown(db, auth.account.id, serverNowMs);
+  const row = await db
+    .prepare('SELECT th_level FROM towns WHERE account_id = ?')
+    .bind(auth.account.id)
+    .first<{ th_level: number }>();
+  if (!row) {
+    throw new HttpError(404, 'TOWN_NOT_FOUND', 'Town record not found.');
+  }
   return {
     ok: true,
     account: auth.account,
-    townHallLevel: loaded.thLevel,
-    serverNowMs: loaded.effectiveNow,
+    townHallLevel: Number(row.th_level),
+    serverNowMs: Math.floor(serverNowMs),
   };
 }
 

@@ -11,6 +11,7 @@ import {
   type AuthMeResponse,
   type AuthRegisterRequest,
   type AuthResponse,
+  type AuthSessionResponse,
   type CancelTradeOfferResponse,
   type CreateTradeOfferRequest,
   type CreateTradeOfferResponse,
@@ -310,8 +311,8 @@ export class TradeFrontierApiClient {
     });
   }
 
-  public login(payload: AuthLoginRequest): Promise<AuthResponse> {
-    return this.requestJson<AuthResponse>('POST', '/auth/login', {
+  public login(payload: AuthLoginRequest): Promise<AuthSessionResponse> {
+    return this.requestJson<AuthSessionResponse>('POST', '/auth/login', {
       body: payload,
       auth: false,
     });

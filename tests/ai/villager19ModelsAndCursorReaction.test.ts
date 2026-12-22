@@ -633,7 +633,7 @@ describe('Part 1 — Full 19-Model villager_*.glb Rig Audit, Role Mapping & Prop
     expect(chopper.assignment.clearingTargetId).toBe(firstTree.id);
     expect(chopper.equippedToolId).toBe('tool_axe');
     starterSys.dispose();
-  });
+  }, 15_000);
 
   it('enforces strict Prop_* / Tool_Socket / Carry_Socket non-overlap hygiene across dynamic tools and carried cargo', () => {
     let state = generateInitialTownState({

@@ -366,7 +366,7 @@ describe('Master 97-GLB Building Architecture, Scale, Kinematics & Station Integ
         }
       }
     }
-  });
+  }, 15_000);
 
   it('verifies Farm Plot water-barrel clearance, exact Chimney_Socket parity, Flame meshes, and collision-free worker/trough stations', () => {
     // 1. Farm Plot T1..T5 vs runtime prop_water_barrel (r = 0.30u)

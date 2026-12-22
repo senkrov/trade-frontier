@@ -41,22 +41,28 @@ Verify local health: `curl -sS http://127.0.0.1:5173/api/health`.
 
 ### Release Checklist
 
+Both workflows trigger on `push` to `master` and `workflow_dispatch` (no manual tag push needed—`android-ci.yml` creates and pushes `v<version>` automatically when that tag does not yet exist).
+
 ```bash
 # 1. If migrations/*.sql changed, apply to remote D1 first (Section 4)
-# 2. For a new version (e.g. 1.0.1), update:
+# 2. For a new version (e.g. 1.0.1), update atomically:
 #    - package.json ("version")
-#    - src/core/ TRADE_FRONTIER_VERSION
+#    - src/core/apiTypes.ts (TRADE_FRONTIER_VERSION)
 #    - android/app/build.gradle (increment integer versionCode + versionName)
 npm test
 npm run build
 
-# 3. Commit and push to master
-git add -A
-git commit -m "feat: summary of changes" -m "Model: <Exact Model Name>"
+# 3. Review status and stage intended files only (avoid blind git add -A)
+git status --short
+git add <intended files>
+git commit -m "feat: summary of changes" -m "Model: <Exact Active Model Name>"
 git push origin master
 
-# 4. Verify CI runs and live health
-gh run list -R senkrov/trade-frontier
+# 4. Watch CI runs until green (inspect failures with gh run view <run-id> --log-failed)
+gh run list -R senkrov/trade-frontier --limit 4
+gh run watch <run-id> -R senkrov/trade-frontier --exit-status
+
+# 5. Verify live production parity, /api/health, asset bytes, and auth lifecycle
 node tools/cf_deploy_helper.mjs smoke
 ```
 
@@ -94,7 +100,7 @@ CLOUDFLARE_API_TOKEN=... npx wrangler d1 execute trade-frontier-db --remote \
 
 ## 5. Local Opt-In Android Gradle Verification
 
-CI compiles and signs production release APKs automatically. To verify Android unit tests and lint locally:
+CI compiles and signs production release APKs automatically. On storage-constrained mobile containers (`sm-s948u1`), do **not** install Android SDK, NDK, or Gradle locally—delegate APK builds, signing, and 16 KB (`0x4000`) ELF alignment checks to `.github/workflows/android-ci.yml`. On a full workstation, to verify Android unit tests and lint locally:
 
 ```bash
 npm run cap:sync

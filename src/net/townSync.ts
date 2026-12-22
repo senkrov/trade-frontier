@@ -1,7 +1,7 @@
 import type {
   AccountRealtimeEvent,
   AccountSummary,
-  AuthResponse,
+  AuthSessionResponse,
   TownActionRequest,
   TownState,
   TownSyncResponse,
@@ -186,13 +186,50 @@ export class TownSyncManager {
     }
   }
 
-  public applyAuthResponse(auth: AuthResponse): void {
+  public applyAuthResponse(
+    auth: AuthSessionResponse,
+    townOverride?: TownSyncResponse,
+  ): void {
+    const town = townOverride ?? auth.town;
+    if (!town) {
+      throw new Error('Missing town payload for auth session activation.');
+    }
     const sess: StoredSession = {
       token: auth.token,
       expiresAt: auth.expiresAt,
       account: auth.account,
     };
-    this.activateOnlineSession(sess, auth.town);
+    this.activateOnlineSession(sess, town);
+  }
+
+  /**
+   * Completes a two-step login (`includeTown: false`): persists the Bearer token
+   * immediately, fetches `GET /api/town` in its own Worker CPU budget, and then
+   * activates the online session. Also handles legacy responses that already carry `town`.
+   */
+  public async completeAuthSession(auth: AuthSessionResponse): Promise<TownSyncResponse> {
+    const sess: StoredSession = {
+      token: auth.token,
+      expiresAt: auth.expiresAt,
+      account: auth.account,
+    };
+    if (auth.town) {
+      this.activateOnlineSession(sess, auth.town);
+      return auth.town;
+    }
+
+    const epoch = this.sessionEpoch;
+    saveStoredSession(sess);
+    this.api.setToken(sess.token);
+    const town = await this.api.syncTown();
+    if (epoch !== this.sessionEpoch) {
+      return town;
+    }
+    this.activateOnlineSession(
+      { token: sess.token, expiresAt: sess.expiresAt, account: town.account },
+      town,
+    );
+    return town;
   }
 
   private rejectQueuedMutations(): void {

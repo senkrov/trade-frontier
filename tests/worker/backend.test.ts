@@ -7,6 +7,7 @@ import {
   type ApiErrorResponse,
   type AuthMeResponse,
   type AuthResponse,
+  type AuthSessionResponse,
   type BuildingType,
   type CancelTradeOfferResponse,
   type CreateTradeOfferResponse,
@@ -530,6 +531,55 @@ describe('v1.0 Homestead Economy — Cloudflare Worker + D1 Authoritative Backen
     });
     expect(okLogin.status).toBe(200);
     expect(okLogin.data.account.mayorName).toBe('Nev');
+    // Legacy v1.0.0 APK compatibility: omitting includeTown MUST still return town
+    expect(okLogin.data.town).toBeDefined();
+    expect(okLogin.data.town.versionSeq).toBeGreaterThanOrEqual(1);
+
+    // Lightweight v1.0.1 login: includeTown: false skips syncTown() and omits town
+    const badIncludeFlag = await ctx.request<ApiErrorResponse>('POST', '/api/auth/login', {
+      ip: '203.0.113.10',
+      body: { mayorName: 'nev', password: complexPassword, includeTown: 'nope' },
+    });
+    expect(badIncludeFlag.status).toBe(400);
+    expect(badIncludeFlag.data.code).toBe('INVALID_JSON');
+
+    ctx.advanceSeconds(600);
+    const beforeLightLoginRow = await ctx.env.DB.prepare(
+      'SELECT last_server_ts FROM towns WHERE account_id = ?',
+    )
+      .bind(okLogin.data.account.id)
+      .first<{ last_server_ts: number }>();
+    const lastServerTsBefore = Number(beforeLightLoginRow?.last_server_ts ?? 0);
+
+    const lightLogin = await ctx.request<AuthSessionResponse>('POST', '/api/auth/login', {
+      ip: '203.0.113.10',
+      body: { mayorName: 'nev', password: complexPassword, includeTown: false },
+    });
+    expect(lightLogin.status).toBe(200);
+    expect(lightLogin.data.token).toBeTruthy();
+    expect(lightLogin.data.account.mayorName).toBe('Nev');
+    expect('town' in lightLogin.data).toBe(false);
+
+    // GET /api/auth/me uses lightweight th_level lookup without stepping/updating last_server_ts
+    const meLight = await ctx.request<AuthMeResponse>('GET', '/api/auth/me', {
+      token: lightLogin.data.token,
+    });
+    expect(meLight.status).toBe(200);
+    expect(meLight.data.townHallLevel).toBe(1);
+    const afterLightCheckRow = await ctx.env.DB.prepare(
+      'SELECT last_server_ts FROM towns WHERE account_id = ?',
+    )
+      .bind(okLogin.data.account.id)
+      .first<{ last_server_ts: number }>();
+    expect(Number(afterLightCheckRow?.last_server_ts ?? 0)).toBe(lastServerTsBefore);
+
+    // Follow-up GET /api/town performs catch-up in its own Worker CPU invocation
+    const fetchedTown = await ctx.request<TownSyncResponse>('GET', '/api/town', {
+      token: lightLogin.data.token,
+    });
+    expect(fetchedTown.status).toBe(200);
+    expect(fetchedTown.data.offlineElapsedSeconds).toBeGreaterThanOrEqual(590);
+    expect(fetchedTown.data.state).toBeDefined();
   });
 
   it('forbids /api/town/dev for non-Nev accounts and rejects removed legacy endpoints and deleted Gold/Market/Order/Boat action types', async () => {
