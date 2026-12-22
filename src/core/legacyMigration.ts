@@ -129,10 +129,7 @@ function migrateLegacyV3RecordToV5(raw: Record<string, unknown>): TownState | nu
         const maxWorkers = maxWorkersForBuildingLevel(mappedType, safeLevel);
         const livestock =
           mappedType === 'SHEEP_PASTURE'
-            ? {
-                ...createStarterLivestockPen('SHEEP'),
-                troughFeed: 8,
-              }
+            ? createStarterLivestockPen('SHEEP')
             : undefined;
         const isUnderConstruction = Boolean(rawTile.building.isUnderConstruction);
         const isUpgrading =

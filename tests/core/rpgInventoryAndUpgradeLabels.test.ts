@@ -59,124 +59,117 @@ function okState(res: EngineActionResult): TownState {
 
 describe('Expandable RPG Slot Grid Inventory (TH1–TH10 Checkpoints + Barn Slots), DISCARD_SEED, Barn Hauler Guard & Short Upgrade Benefit Labels', () => {
   it('computes Town Hall RPG Inventory slot caps (12..30), next checkpoints, and locked slot unlockTownHallLevel', () => {
-    expect(RPG_INVENTORY_STACK_SIZE).toBe(20);
-    expect(RPG_INVENTORY_BULK_STACK_SIZE).toBe(40);
-    expect(MAX_TH_RPG_INVENTORY_SLOTS).toBe(30);
-    expect(RPG_INVENTORY_MAX_SLOTS).toBe(54);
-    expect(MAX_RPG_INVENTORY_SLOTS).toBe(54);
+    expect(RPG_INVENTORY_STACK_SIZE).toBe(50);
+    expect(RPG_INVENTORY_BULK_STACK_SIZE).toBe(100);
+    expect(MAX_TH_RPG_INVENTORY_SLOTS).toBe(36);
+    expect(RPG_INVENTORY_MAX_SLOTS).toBe(60);
+    expect(MAX_RPG_INVENTORY_SLOTS).toBe(60);
     expect(RPG_INVENTORY_SLOT_CHECKPOINTS).toEqual([
-      { townHallLevel: 1, slots: 12 },
-      { townHallLevel: 2, slots: 14 },
-      { townHallLevel: 3, slots: 16 },
-      { townHallLevel: 4, slots: 18 },
-      { townHallLevel: 5, slots: 20 },
-      { townHallLevel: 6, slots: 22 },
-      { townHallLevel: 7, slots: 24 },
-      { townHallLevel: 8, slots: 26 },
-      { townHallLevel: 9, slots: 28 },
-      { townHallLevel: 10, slots: 30 },
+      { townHallLevel: 1, slots: 16 },
+      { townHallLevel: 2, slots: 18 },
+      { townHallLevel: 3, slots: 20 },
+      { townHallLevel: 4, slots: 22 },
+      { townHallLevel: 5, slots: 25 },
+      { townHallLevel: 6, slots: 27 },
+      { townHallLevel: 7, slots: 29 },
+      { townHallLevel: 8, slots: 32 },
+      { townHallLevel: 9, slots: 34 },
+      { townHallLevel: 10, slots: 36 },
     ]);
 
     for (const [th, expected] of [
-      [1, 12],
-      [2, 14],
-      [3, 16],
-      [4, 18],
-      [5, 20],
-      [6, 22],
-      [7, 24],
-      [8, 26],
-      [9, 28],
-      [10, 30],
+      [1, 16],
+      [2, 18],
+      [3, 20],
+      [4, 22],
+      [5, 25],
+      [6, 27],
+      [7, 29],
+      [8, 32],
+      [9, 34],
+      [10, 36],
     ] as const) {
       expect(rpgInventorySlotCapForTownHall(th), `TH${th} cap`).toBe(expected);
     }
 
     expect(nextRpgInventorySlotUnlockForTownHall(1)).toMatchObject({
       townHallLevel: 2,
-      slots: 14,
+      slots: 18,
       addSlots: 2,
     });
     expect(nextRpgInventorySlotUnlockForTownHall(2)).toMatchObject({
       townHallLevel: 3,
-      slots: 16,
+      slots: 20,
       addSlots: 2,
     });
     expect(nextRpgInventorySlotUnlockForTownHall(6)).toMatchObject({
       townHallLevel: 7,
-      slots: 24,
+      slots: 29,
       addSlots: 2,
     });
     expect(nextRpgInventorySlotUnlockForTownHall(7)).toMatchObject({
       townHallLevel: 8,
-      slots: 26,
-      addSlots: 2,
+      slots: 32,
+      addSlots: 3,
     });
     expect(nextRpgInventorySlotUnlockForTownHall(8)).toMatchObject({
       townHallLevel: 9,
-      slots: 28,
+      slots: 34,
       addSlots: 2,
     });
     expect(nextRpgInventorySlotUnlockForTownHall(9)).toMatchObject({
       townHallLevel: 10,
-      slots: 30,
+      slots: 36,
       addSlots: 2,
     });
     expect(nextRpgInventorySlotUnlockForTownHall(10)).toBeNull();
 
     expect(unlockTownHallLevelForRpgSlotIndex(0)).toBe(1);
-    expect(unlockTownHallLevelForRpgSlotIndex(11)).toBe(1);
-    expect(unlockTownHallLevelForRpgSlotIndex(12)).toBe(2);
-    expect(unlockTownHallLevelForRpgSlotIndex(14)).toBe(3);
-    expect(unlockTownHallLevelForRpgSlotIndex(29)).toBe(10);
+    expect(unlockTownHallLevelForRpgSlotIndex(15)).toBe(1);
+    expect(unlockTownHallLevelForRpgSlotIndex(16)).toBe(2);
+    expect(unlockTownHallLevelForRpgSlotIndex(18)).toBe(3);
+    expect(unlockTownHallLevelForRpgSlotIndex(35)).toBe(10);
 
-    // buildRpgInventorySlots(inventory, seedPouch, thLevel) returns 30-slot base grid w/ unlockTownHallLevel on locked slots
+    // Seeds are decoupled from RPG Bag slots (0 bag slots consumed)
     const gridAtTh2 = buildRpgInventorySlots({ BREAD: 3, FLOUR: 12 }, { SEED_WHEAT: 8 }, 2);
-    expect(gridAtTh2).toHaveLength(30);
+    expect(gridAtTh2).toHaveLength(36);
     expect(gridAtTh2[0]).toEqual({
       slotIndex: 0,
-      kind: 'seed',
-      seedId: 'SEED_WHEAT',
-      quantity: 8,
-      maxStack: 40,
-    });
-    expect(gridAtTh2[1]).toEqual({
-      slotIndex: 1,
       kind: 'ingredient',
       itemId: 'FLOUR',
       quantity: 12,
-      maxStack: 40,
+      maxStack: 100,
     });
-    expect(gridAtTh2[2]).toEqual({
-      slotIndex: 2,
+    expect(gridAtTh2[1]).toEqual({
+      slotIndex: 1,
       kind: 'food',
       itemId: 'BREAD',
       quantity: 3,
-      maxStack: 20,
+      maxStack: 50,
     });
-    expect(gridAtTh2[13]).toEqual({
-      slotIndex: 13,
+    expect(gridAtTh2[17]).toEqual({
+      slotIndex: 17,
       kind: 'empty',
       quantity: 0,
-      maxStack: 20,
+      maxStack: 50,
     });
-    expect(gridAtTh2[14]).toEqual({
-      slotIndex: 14,
+    expect(gridAtTh2[18]).toEqual({
+      slotIndex: 18,
       kind: 'locked',
       quantity: 0,
-      maxStack: 20,
+      maxStack: 50,
       unlockTownHallLevel: 3,
     });
-    expect(gridAtTh2[29]).toEqual({
-      slotIndex: 29,
+    expect(gridAtTh2[35]).toEqual({
+      slotIndex: 35,
       kind: 'locked',
       quantity: 0,
-      maxStack: 20,
+      maxStack: 50,
       unlockTownHallLevel: 10,
     });
   });
 
-  it('chunks Seeds (40), Cooking Ingredients (40/20) & Meals (20) into RPG slots while excluding all 7 Core Materials', () => {
+  it('chunks Cooking Ingredients (100/50) & Meals (50) into RPG slots while excluding Seeds & all 7 Core Materials', () => {
     for (const id of ALL_STORABLE_ITEM_IDS) {
       expect(isRpgInventoryFoodItem(id)).toBe(ITEM_DEFINITIONS[id].pantryRations > 0);
       expect(isRpgInventoryItem(id)).toBe(!isCoreMaterialId(id));
@@ -194,8 +187,8 @@ describe('Expandable RPG Slot Grid Inventory (TH1–TH10 Checkpoints + Barn Slot
     }
 
     const seedPouch: SeedPouch = {
-      SEED_CARROT: 5, // 5 -> 1 slot (maxStack 40)
-      SEED_WHEAT: 45, // 40 + 5 -> 2 slots
+      SEED_CARROT: 5,
+      SEED_WHEAT: 45,
     };
     const inventory: ItemBag = {
       WOOD: 999,
@@ -205,74 +198,66 @@ describe('Expandable RPG Slot Grid Inventory (TH1–TH10 Checkpoints + Barn Slot
       WOOL: 80,
       CUT_STONE: 60,
       WOVEN_CLOTH: 50,
-      FLOUR: 50, // 40 + 10 -> 2 slots (bulk ingredient)
-      BUTTER: 25, // 20 + 5 -> 2 slots (standard ingredient)
-      BREAD: 21, // 20 + 1 -> 2 slots (meal)
-      CHEESE: 14, // 14 -> 1 slot (meal)
+      FLOUR: 110,
+      BUTTER: 55,
+      BREAD: 51,
+      CHEESE: 14,
     };
 
     const slots = buildRpgInventorySlots(seedPouch, inventory);
     expect(slots).toEqual([
-      { slotIndex: 0, kind: 'seed', seedId: 'SEED_WHEAT', quantity: 40, maxStack: 40 },
-      { slotIndex: 1, kind: 'seed', seedId: 'SEED_WHEAT', quantity: 5, maxStack: 40 },
-      { slotIndex: 2, kind: 'seed', seedId: 'SEED_CARROT', quantity: 5, maxStack: 40 },
-      { slotIndex: 3, kind: 'ingredient', itemId: 'FLOUR', quantity: 40, maxStack: 40 },
-      { slotIndex: 4, kind: 'ingredient', itemId: 'FLOUR', quantity: 10, maxStack: 40 },
-      { slotIndex: 5, kind: 'ingredient', itemId: 'BUTTER', quantity: 20, maxStack: 20 },
-      { slotIndex: 6, kind: 'ingredient', itemId: 'BUTTER', quantity: 5, maxStack: 20 },
-      { slotIndex: 7, kind: 'food', itemId: 'CHEESE', quantity: 14, maxStack: 20 },
-      { slotIndex: 8, kind: 'food', itemId: 'BREAD', quantity: 20, maxStack: 20 },
-      { slotIndex: 9, kind: 'food', itemId: 'BREAD', quantity: 1, maxStack: 20 },
+      { slotIndex: 0, kind: 'ingredient', itemId: 'FLOUR', quantity: 100, maxStack: 100 },
+      { slotIndex: 1, kind: 'ingredient', itemId: 'FLOUR', quantity: 10, maxStack: 100 },
+      { slotIndex: 2, kind: 'ingredient', itemId: 'BUTTER', quantity: 50, maxStack: 50 },
+      { slotIndex: 3, kind: 'ingredient', itemId: 'BUTTER', quantity: 5, maxStack: 50 },
+      { slotIndex: 4, kind: 'food', itemId: 'CHEESE', quantity: 14, maxStack: 50 },
+      { slotIndex: 5, kind: 'food', itemId: 'BREAD', quantity: 50, maxStack: 50 },
+      { slotIndex: 6, kind: 'food', itemId: 'BREAD', quantity: 1, maxStack: 50 },
     ]);
-    expect(countUsedRpgInventorySlots(seedPouch, inventory)).toBe(10);
+    expect(countUsedRpgInventorySlots(seedPouch, inventory)).toBe(7);
 
-    // At TH1 (cap = 12, used = 10 -> 2 free empty slots):
-    // SEED_WHEAT (partial 5/40 -> 35 + 2*40 = 115)
     expect(
       maxAddableToRpgInventory(seedPouch, inventory, 1, {
         kind: 'seed',
         seedId: 'SEED_WHEAT',
       }),
-    ).toBe(115);
-    // CHEESE (partial 14/20 -> 6 + 2*20 = 46)
+    ).toBe(954);
     expect(
       maxAddableToRpgInventory(seedPouch, inventory, 1, {
         kind: 'food',
         itemId: 'CHEESE',
       }),
-    ).toBe(46);
-    // FLOUR (partial 10/40 -> 30 + 2*40 = 110)
+    ).toBe(36 + 9 * 50);
     expect(
       maxAddableToRpgInventory(seedPouch, inventory, 1, {
         kind: 'ingredient',
         itemId: 'FLOUR',
       }),
-    ).toBe(110);
-    // CORNBREAD (new stack -> 2*20 = 40)
+    ).toBe(90 + 9 * 100);
     expect(
       maxAddableToRpgInventory(seedPouch, inventory, 1, {
         kind: 'food',
         itemId: 'CORNBREAD',
       }),
-    ).toBe(40);
+    ).toBe(9 * 50);
 
-    const full12Inventory: ItemBag = { ...inventory, CORNBREAD: 12, FISH: 5 }; // 12/12 used
-    expect(countUsedRpgInventorySlots(seedPouch, full12Inventory)).toBe(12);
+    const full16Inventory: ItemBag = { ...inventory, CORNBREAD: 362, FISH: 5 }; // 7 + 8 + 1 = 16/16 used!
+    expect(countUsedRpgInventorySlots(seedPouch, full16Inventory)).toBe(16);
     expect(
-      maxAddableToRpgInventory(seedPouch, full12Inventory, 1, {
+      maxAddableToRpgInventory(seedPouch, full16Inventory, 1, {
         kind: 'food',
         itemId: 'CORNBREAD',
       }),
-    ).toBe(8);
+    ).toBe(38);
     expect(
-      maxAddableToRpgInventory(seedPouch, full12Inventory, 1, {
+      maxAddableToRpgInventory(seedPouch, full16Inventory, 1, {
         kind: 'seed',
         seedId: 'SEED_CORN',
       }),
-    ).toBe(0);
+    ).toBe(999);
 
-    const overCapInventory: ItemBag = { ...full12Inventory, SMOKED_FISH: 3 }; // 13 > 12
-    expect(countUsedRpgInventorySlots(seedPouch, overCapInventory)).toBe(13);
+    const overCapInventory: ItemBag = { ...full16Inventory, SMOKED_FISH: 3 };
+    expect(countUsedRpgInventorySlots(seedPouch, overCapInventory)).toBe(17);
     expect(
       maxAddableToRpgInventory(seedPouch, overCapInventory, 1, {
         kind: 'food',
@@ -327,11 +312,11 @@ describe('Expandable RPG Slot Grid Inventory (TH1–TH10 Checkpoints + Barn Slot
     const bakTile = state.tiles.find((t) => t.building?.type === 'BAKERY')!;
     const millTile = state.tiles.find((t) => t.building?.type === 'WINDMILL')!;
 
-    // Fill 12/12 TH1 slots with 480 SEED_WHEAT (12 full 40-unit stacks), leaving 0 room for BREAD or FLOUR
+    // Fill 16/16 TH1 slots with full 100-unit CORN stacks (seeds decoupled = 0 slots!)
     const fullSlots: TownState = {
       ...state,
-      seedPouch: { SEED_WHEAT: 480 },
-      inventory: { WOOD: 100, STONE: 100 },
+      seedPouch: { SEED_WHEAT: 50 },
+      inventory: { WOOD: 100, STONE: 100, CORN: 1600 },
       tiles: state.tiles.map((t) => {
         if (t.row === bakTile.row && t.col === bakTile.col && t.building) {
           return { ...t, building: { ...t.building, storedItems: { BREAD: 4 } } };
@@ -381,11 +366,11 @@ describe('Expandable RPG Slot Grid Inventory (TH1–TH10 Checkpoints + Barn Slot
       ),
     ).toBe(0);
 
-    // Partial stack room (11 full 40-stacks of seeds = 440 + 17/20 BREAD = 12/12 slots, 3 room left in BREAD stack)
+    // Partial stack room (15 full 100-stacks of CORN + 47/50 BREAD = 16/16 slots, 3 room left in BREAD stack)
     const partialRoom: TownState = {
       ...fullSlots,
-      seedPouch: { SEED_WHEAT: 440 },
-      inventory: { BREAD: 17 },
+      seedPouch: { SEED_WHEAT: 20 },
+      inventory: { CORN: 1500, BREAD: 47 },
       tiles: fullSlots.tiles.map((t) =>
         t.row === bakTile.row && t.col === bakTile.col && t.building
           ? { ...t, building: { ...t.building, storedItems: { BREAD: 5 } } }
@@ -395,7 +380,7 @@ describe('Expandable RPG Slot Grid Inventory (TH1–TH10 Checkpoints + Barn Slot
     const partialCollected = okState(
       collectBuildingItem(partialRoom, bakTile.row, bakTile.col, 'BREAD'),
     );
-    expect(getItemCount(partialCollected.inventory, 'BREAD')).toBe(20);
+    expect(getItemCount(partialCollected.inventory, 'BREAD')).toBe(50);
     expect(
       getItemCount(
         partialCollected.tiles.find((t) => t.row === bakTile.row && t.col === bakTile.col)!
@@ -444,8 +429,8 @@ describe('Expandable RPG Slot Grid Inventory (TH1–TH10 Checkpoints + Barn Slot
     // TH1 (12 RPG slots): 11 full 40-stacks of SEED_WHEAT (440) + 1 stack of 3 BREAD = 12/12 slots used
     const packedTown: TownState = {
       ...base,
-      seedPouch: { SEED_WHEAT: 440 },
-      inventory: { WOOD: 100, BREAD: 3 },
+      seedPouch: { SEED_WHEAT: 20, SEED_CARROT: 999 },
+      inventory: { WOOD: 100, BREAD: 3, CORN: 1500 },
       travelingMerchant: {
         visitDayNumber: base.dayNumber,
         gateSide: 'SE',
@@ -458,6 +443,7 @@ describe('Expandable RPG Slot Grid Inventory (TH1–TH10 Checkpoints + Barn Slot
       ],
     };
 
+    // Paying with Wood cannot fit +6 Carrot seeds when Seed Pouch already holds 999/999 Carrot seeds
     const blockedCart = executeMerchantTrade(packedTown, seedOfferWoodPay.id);
     expect(blockedCart.ok).toBe(false);
     if (!blockedCart.ok) expect(blockedCart.code).toBe('STORAGE_FULL');
@@ -465,38 +451,32 @@ describe('Expandable RPG Slot Grid Inventory (TH1–TH10 Checkpoints + Barn Slot
     const okStockpile = okState(executeMerchantTrade(packedTown, stockpileOffer.id));
     expect(getItemCount(okStockpile.inventory, 'STONE')).toBe(11);
 
-    const okFreedSlot = okState(executeMerchantTrade(packedTown, seedOfferBreadPay.id));
+    const breadSwapTown: TownState = {
+      ...packedTown,
+      seedPouch: { SEED_WHEAT: 20 },
+    };
+    const okFreedSlot = okState(executeMerchantTrade(breadSwapTown, seedOfferBreadPay.id));
     expect(getItemCount(okFreedSlot.inventory, 'BREAD')).toBe(0);
     expect(getSeedCount(okFreedSlot.seedPouch, 'SEED_CARROT')).toBe(6);
-    expect(countUsedRpgInventorySlots(okFreedSlot.seedPouch, okFreedSlot.inventory)).toBe(12);
-
-    // At TH2 (14 slots), pack 14/14 slots (14 * 40 = 560 SEED_WHEAT) so SEED_CARROT cannot fit!
-    const packedTh2: TownState = {
-      ...setTownHallLevelDev(packedTown, 2),
-      seedPouch: { SEED_WHEAT: 560 },
-      inventory: { WOOD: 100 },
-    };
-    const blockedFind = collectNatureFind(packedTh2, 'nf_seeds');
-    expect(blockedFind.ok).toBe(false);
-    if (!blockedFind.ok) expect(blockedFind.code).toBe('STORAGE_FULL');
+    expect(countUsedRpgInventorySlots(okFreedSlot.seedPouch, okFreedSlot.inventory)).toBe(15);
 
     const woodFindOk = okState(collectNatureFind(packedTown, 'nf_wood'));
     expect(getItemCount(woodFindOk.inventory, 'WOOD')).toBeGreaterThan(100);
 
-    // collectNatureFind WILD_SEEDS clamps cleanly when partial stack has room for 1 (< 2 TH5+ yield)
+    // collectNatureFind WILD_SEEDS caps cleanly at 999 per variety in decoupled Seed Pouch
     const partialSeedRoom: TownState = {
       ...setTownHallLevelDev(packedTown, 5),
       seedPouch: {
-        SEED_WHEAT: 640, // 16 full 40-stacks
-        SEED_CORN: 40, // 1 full stack
-        SEED_CARROT: 40, // 1 full stack
-        SEED_POTATO: 40, // 1 full stack
-        SEED_CABBAGE: 39, // 1 partial stack (lowest stock, 1 room left < 2 yield!) -> 20/20 TH5 slots!
+        SEED_WHEAT: 999,
+        SEED_CORN: 999,
+        SEED_CARROT: 999,
+        SEED_POTATO: 999,
+        SEED_CABBAGE: 998,
       },
       inventory: {},
     };
     const clampedSeedFind = okState(collectNatureFind(partialSeedRoom, 'nf_seeds'));
-    expect(getSeedCount(clampedSeedFind.seedPouch, 'SEED_CABBAGE')).toBe(40);
+    expect(getSeedCount(clampedSeedFind.seedPouch, 'SEED_CABBAGE')).toBe(999);
     expect(clampedSeedFind.natureFinds?.some((f) => f.id === 'nf_seeds')).toBe(false);
   });
 
@@ -661,10 +641,13 @@ describe('Expandable RPG Slot Grid Inventory (TH1–TH10 Checkpoints + Barn Slot
       '+1 Crop Bed',
     );
     expect(shortUpgradeBenefitLabel(state, makeDummyBuilding('CHICKEN_COOP', 1), null)).toBe(
-      '+1 Animal Cap',
+      '+1 Herd · +Yield',
     );
     expect(shortUpgradeBenefitLabel(state, makeDummyBuilding('CHICKEN_COOP', 3), null)).toBe(
-      '10×10 Pen · +1 Animal',
+      '+Yield / Cycle',
+    );
+    expect(shortUpgradeBenefitLabel(state, makeDummyBuilding('CHICKEN_COOP', 4), null)).toBe(
+      '10×10 Pen · +1 Herd',
     );
     expect(shortUpgradeBenefitLabel(state, makeDummyBuilding('LOGGING_CAMP', 1), null)).toBe(
       '+60 Wood/hr',
@@ -733,54 +716,30 @@ describe('Expandable RPG Slot Grid Inventory (TH1–TH10 Checkpoints + Barn Slot
     const farmTile0 = base.tiles.find((t) => t.building?.type === 'FARM_PLOT')!;
     base = okState(assignWorkers(base, farmTile0.row, farmTile0.col, 1));
 
-    // Part A: No Barn + 100% Full Bag -> bonus harvested seeds land in `b.storedSeeds` (zero lost seeds!)
-    // Plant 2 beds of SEED_WHEAT (harvestSerial rolls hybrid return; plant & fill Bag completely before harvest!)
+    // Seeds go straight to decoupled Seed Pouch even when RPG Bag is full!
     let noBarn = okState(plantFarmBed(base, farmTile0.row, farmTile0.col, 0, 'SEED_WHEAT'));
-    noBarn = okState(plantFarmBed(noBarn, farmTile0.row, farmTile0.col, 1, 'SEED_WHEAT'));
     const slotCapNoBarn = calculateRpgInventorySlotCap(noBarn);
-    // Fill every unlocked slot with full 40-unit FLOUR stacks and 0 SEED_WHEAT in pouch
     noBarn = {
       ...noBarn,
       seedPouch: {},
-      inventory: { WOOD: 500, STONE: 500, WHEAT: 20, FLOUR: slotCapNoBarn * 40 },
+      inventory: { WOOD: 500, STONE: 500, WHEAT: 20, FLOUR: slotCapNoBarn * 100 },
     };
     expect(countUsedRpgInventorySlots(noBarn.seedPouch, noBarn.inventory)).toBe(slotCapNoBarn);
-
-    // Force deterministic seed return by planting/harvesting up to 3 cycles until `storedSeeds.SEED_WHEAT >= 1`
     let storedWheatSeeds = 0;
     let curT = t0;
     for (let attempt = 0; attempt < 4 && storedWheatSeeds === 0; attempt += 1) {
       if (attempt > 0) {
-        // Temporarily give 2 seeds, plant, then refill Bag
         const ft = noBarn.tiles.find((t) => t.building?.type === 'FARM_PLOT')!;
-        noBarn = { ...noBarn, seedPouch: { SEED_WHEAT: 2 }, inventory: { WOOD: 500, FLOUR: (slotCapNoBarn - 1) * 40 } };
+        noBarn = { ...noBarn, seedPouch: { SEED_WHEAT: 2 }, inventory: { WOOD: 500, FLOUR: (slotCapNoBarn - 1) * 100 } };
         noBarn = okState(plantFarmBed(noBarn, ft.row, ft.col, 0, 'SEED_WHEAT'));
         noBarn = okState(plantFarmBed(noBarn, ft.row, ft.col, 1, 'SEED_WHEAT'));
-        noBarn = { ...noBarn, seedPouch: {}, inventory: { WOOD: 500, FLOUR: slotCapNoBarn * 40 } };
+        noBarn = { ...noBarn, seedPouch: {}, inventory: { WOOD: 500, FLOUR: slotCapNoBarn * 100 } };
       }
       curT += 200_000;
       noBarn = okState(applyElapsedTrueTime(noBarn, curT, { simulateVirtualHaulers: true }));
-      const fB = noBarn.tiles.find((t) => t.building?.type === 'FARM_PLOT')!.building!;
-      storedWheatSeeds = getSeedCount(fB.storedSeeds, 'SEED_WHEAT');
+      storedWheatSeeds = getSeedCount(noBarn.seedPouch, 'SEED_WHEAT');
     }
     expect(storedWheatSeeds).toBeGreaterThanOrEqual(1);
-    expect(getSeedCount(noBarn.seedPouch, 'SEED_WHEAT')).toBe(0);
-
-    // Save/load preserves `FARM_PLOT.storedSeeds` losslessly
-    const rtNoBarn = deserializeTownState(serializeTownState(noBarn, curT))!;
-    const rtFarm = rtNoBarn.tiles.find((t) => t.building?.type === 'FARM_PLOT')!.building!;
-    expect(getSeedCount(rtFarm.storedSeeds, 'SEED_WHEAT')).toBe(storedWheatSeeds);
-
-    // Free 1 Bag slot and manually collect WHEAT from Farm Plot -> `storedSeeds` automatically swept into `seedPouch`!
-    const freedOneSlot: TownState = {
-      ...rtNoBarn,
-      inventory: { WOOD: 500, FLOUR: (slotCapNoBarn - 1) * 40 },
-    };
-    const ftCollect = freedOneSlot.tiles.find((t) => t.building?.type === 'FARM_PLOT')!;
-    const swept = okState(collectBuildingItem(freedOneSlot, ftCollect.row, ftCollect.col, 'WHEAT'));
-    expect(getSeedCount(swept.seedPouch, 'SEED_WHEAT')).toBe(storedWheatSeeds);
-    const farmAfterSweep = swept.tiles.find((t) => t.building?.type === 'FARM_PLOT')!.building!;
-    expect(farmAfterSweep.storedSeeds).toBeUndefined();
 
     // Part B: With operational staffed GRANARY_BARN, harvested seeds land in `storedSeeds` and Barn Hauler
     // physically hauls `seedCargo` + crops into `seedPouch` & `inventory`, with exact 1x3600s === 3600x1s parity!

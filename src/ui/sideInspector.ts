@@ -2,6 +2,7 @@ import {
   ALL_CORE_MATERIAL_IDS,
   ALL_SEED_IDS,
   BUILDING_DEFINITIONS,
+  CHARTER_UNLOCK_TH_LEVEL,
   FARM_WATER_BUCKET_AMOUNT,
   GROUND_OBSTACLE_SPECS,
   ITEM_DEFINITIONS,
@@ -27,8 +28,10 @@ import {
   calculateCoreMaterialCaps,
   calculateRpgInventorySlotCap,
   calculateTotalResidents,
-  canAffordItemBag,
   canAffordTownCost,
+  canFulfillCharterOrder,
+  charterRemainingSeconds,
+  computePenHourlyYields,
   countBuildingsOfType,
   countUsedRpgInventorySlots,
   cumulativeInvestmentForBuilding,
@@ -54,6 +57,7 @@ import {
   getSeedCount,
   getTileAt,
   getTownHallLevel,
+  herdCountForPenLevel,
   hungerProductionMultiplier,
   initialConstructionSecondsFor,
   isBuildingStorageFull,
@@ -72,8 +76,7 @@ import {
   maxAllowedBuildingsForType,
   merchantRemainingDaylightSeconds,
   nextBuildingCapUnlock,
-  penMaxAnimalsForLevel,
-  penMaxTroughFeedForLevel,
+  primaryYieldPerCycleForLevel,
   rimOutputPerCycleForLevel,
   rimProductionCycleSeconds,
   rpgInventorySlotCapForTownHall,
@@ -154,16 +157,19 @@ export interface SideInspectorCallbacks {
     bedIndex: number,
   ) => void;
   readonly onPlantAllEmptyBeds?: (row: number, col: number, seedId: SeedItemId) => void;
+  readonly onHarvestAllFarmBeds?: (row: number, col: number) => void;
+  readonly onToggleFarmAutoReplant?: (row: number, col: number, enabled: boolean) => void;
   readonly onUprootFarmBed: (row: number, col: number, bedIndex: number) => void;
-  readonly onBuyLivestock: (row: number, col: number) => void;
-  readonly onSellLivestock: (row: number, col: number, animalId: string) => void;
-  readonly onRefillTrough: (row: number, col: number, quantity: number) => void;
-  readonly onBreedLivestock: (row: number, col: number) => void;
-  readonly onHarvestAnimal: (row: number, col: number, animalId: string) => void;
   readonly onQueueWorkshop: (row: number, col: number, recipeId: WorkshopRecipeId) => void;
   readonly onCancelWorkshop: (row: number, col: number, queueIndex: number, slotId?: string) => void;
+  readonly onSetWorkshopStandingOrder?: (
+    row: number,
+    col: number,
+    recipeId: WorkshopRecipeId | null,
+  ) => void;
   readonly onRemovePath: (microRow: number, microCol: number) => void;
   readonly onTradeWithMerchant: (offerId: string) => void;
+  readonly onClaimCharterOrder?: (orderId: string) => void;
   readonly onOpenCart?: () => void;
   readonly onClose: () => void;
 }
@@ -843,34 +849,26 @@ export class SideInspector {
         this.callbacks.onOpenCart?.();
         return;
       }
-      case 'buy-livestock':
-      case 'buy-animal':
-        this.callbacks.onBuyLivestock(this.ctx.row, this.ctx.col);
+      case 'harvest-all-farm': {
+        this.callbacks.onHarvestAllFarmBeds?.(this.ctx.row, this.ctx.col);
         return;
-      case 'sell-livestock':
-      case 'sell-animal':
-        if (actBtn.dataset.aid) {
-          this.callbacks.onSellLivestock(this.ctx.row, this.ctx.col, actBtn.dataset.aid);
-        }
+      }
+      case 'toggle-auto-replant': {
+        const nextVal = actBtn.dataset.next === '1';
+        this.callbacks.onToggleFarmAutoReplant?.(this.ctx.row, this.ctx.col, nextVal);
         return;
-      case 'refill-trough':
-      case 'feed-one':
-      case 'feed-max':
-        this.callbacks.onRefillTrough(
-          this.ctx.row,
-          this.ctx.col,
-          Math.max(1, Number(actBtn.dataset.qty ?? '1')),
-        );
+      }
+      case 'set-standing-order': {
+        const rawRid = actBtn.dataset.rid ?? '';
+        const rid = rawRid.length > 0 ? (rawRid as WorkshopRecipeId) : null;
+        this.callbacks.onSetWorkshopStandingOrder?.(this.ctx.row, this.ctx.col, rid);
         return;
-      case 'breed-livestock':
-      case 'breed-pen':
-        this.callbacks.onBreedLivestock(this.ctx.row, this.ctx.col);
+      }
+      case 'claim-charter': {
+        const orderId = actBtn.dataset.oid;
+        if (orderId) this.callbacks.onClaimCharterOrder?.(orderId);
         return;
-      case 'harvest-animal':
-        if (actBtn.dataset.aid) {
-          this.callbacks.onHarvestAnimal(this.ctx.row, this.ctx.col, actBtn.dataset.aid);
-        }
-        return;
+      }
       case 'queue-craft': {
         const rid = actBtn.dataset.rid as WorkshopRecipeId | undefined;
         if (rid) this.callbacks.onQueueWorkshop(this.ctx.row, this.ctx.col, rid);
@@ -1303,6 +1301,15 @@ export class SideInspector {
             <span>Inventory Bag <em class="insp-storage-bonus">(+${thBaseSlots} TH)</em></span>
             <strong>${usedSlots} / ${capSlots} Slots</strong>
           </div>
+          ${
+            thLv >= CHARTER_UNLOCK_TH_LEVEL || (state.charterSeals ?? 0) > 0
+              ? `<div class="insp-summary-row">
+                  ${icon('crown')}
+                  <span>Charter Seals</span>
+                  <strong>${fmtNum(state.charterSeals ?? 0)}</strong>
+                </div>`
+              : ''
+          }
           <div class="insp-pane-head insp-th-storage-head">
             <span>Stockpile Storage</span>
             <span class="insp-pane-count">TH Lv.${thLv} Base</span>
@@ -1801,6 +1808,22 @@ export class SideInspector {
             .join('')}</div>`
         : `<span class="insp-farm-seeds-empty">No seeds — visit Seed Wagon</span>`;
 
+    const emptyCount = beds.filter((bed) => bed.seedId === null).length;
+    const readyCount = beds.filter(
+      (bed) => bed.seedId !== null && bed.totalSeconds > 0 && bed.elapsedSeconds + 1e-7 >= bed.totalSeconds,
+    ).length;
+    const hasCrateItems = buildingStoredUnits(b) > 0 || Object.keys(b.storedSeeds ?? {}).length > 0;
+    const defaultBulkSeed =
+      beds.find((bed) => bed.lastSeedId && getSeedCount(state.seedPouch, bed.lastSeedId) > 0)
+        ?.lastSeedId ?? ownedSeeds[0] ?? null;
+    const autoReplantOn = Boolean(b.autoReplant);
+    const farmToolsHtml = `
+      <div class="insp-care-actions" style="margin-bottom:6px;gap:4px;flex-wrap:wrap;">
+        <button type="button" class="insp-btn insp-btn-primary insp-xs-btn" data-act="plant-all-empty" data-seed="${defaultBulkSeed ?? ''}" ${!hasFarmer || emptyCount === 0 || !defaultBulkSeed ? 'disabled' : ''}>Plant All${defaultBulkSeed ? ` (${esc(ITEM_DEFINITIONS[SEED_DEFINITIONS[defaultBulkSeed].cropId].displayName)})` : ''}</button>
+        <button type="button" class="insp-btn insp-btn-confirm insp-xs-btn" data-act="harvest-all-farm" ${readyCount === 0 && !hasCrateItems ? 'disabled' : ''}>Harvest All</button>
+        <button type="button" class="insp-btn ${autoReplantOn ? 'insp-btn-confirm' : 'insp-btn-ghost'} insp-xs-btn" data-act="toggle-auto-replant" data-next="${autoReplantOn ? '0' : '1'}" aria-pressed="${autoReplantOn}">Auto-Replant: ${autoReplantOn ? 'On' : 'Off'}</button>
+      </div>`;
+
     return `
       ${head}
       ${demolishStrip}
@@ -1833,6 +1856,7 @@ export class SideInspector {
             <span>Crop Beds</span>
             <span class="insp-pane-count">${beds.length} Plots</span>
           </div>
+          ${farmToolsHtml}
           ${this.renderFarmBedsList(state, b)}
         </div>
       </div>`;
@@ -1901,128 +1925,38 @@ export class SideInspector {
     const def = BUILDING_DEFINITIONS[b.type];
     const species = def.blueprint.livestockSpecies!;
     const spec = LIVESTOCK_SPECS[species];
-    const singularName = species === 'COW' ? 'Cow' : spec.displayName;
     const pen = b.livestock ?? {
-      troughFeed: 0,
-      animals: [],
-      breedCooldownRemainingSeconds: 0,
+      species,
+      cycleSecondsElapsed: 0,
+      yieldCycleCounter: 0,
     };
-    const maxAnimals = penMaxAnimalsForLevel(b.level);
-    const maxFeed = penMaxTroughFeedForLevel(b.level);
-    const feedPct = maxFeed > 0 ? Math.min(100, Math.round((pen.troughFeed / maxFeed) * 100)) : 0;
-    const feedOwned = getItemCount(state.inventory, 'ANIMAL_FEED');
+    const herdCount = herdCountForPenLevel(b.level);
     const hungerMult = hungerProductionMultiplier(state);
     const hasWorker = b.assignedWorkers > 0;
-
-    const adultCount = pen.animals.filter((a) => a.stage !== 'BABY').length;
-    const penHasRoom = pen.animals.length < maxAnimals;
-    const canAcquire = penHasRoom && canAffordItemBag(state.inventory, spec.acquireCost);
-    const canBreed =
-      hasWorker &&
-      adultCount >= 2 &&
-      penHasRoom &&
-      pen.breedCooldownRemainingSeconds <= 0 &&
-      pen.troughFeed >= spec.breedFeedCost;
-
-    const breedLabel =
-      pen.breedCooldownRemainingSeconds > 0
-        ? `Breed (${formatCountdownSeconds(roundCountdownSeconds(pen.breedCooldownRemainingSeconds))})`
-        : 'Breed';
-
-    let breedTitle = `Breed (+1 ${spec.babyName}, uses ${spec.breedFeedCost} Feed)`;
-    if (!canBreed) {
-      if (!hasWorker) breedTitle = `Assign ${def.workerRoleTitle} to breed`;
-      else if (!penHasRoom) breedTitle = 'Pen full';
-      else if (adultCount < 2) breedTitle = `Need 2 adult ${singularName}s`;
-      else if (pen.breedCooldownRemainingSeconds > 0) {
-        breedTitle = `Cooldown ${formatCountdownSeconds(roundCountdownSeconds(pen.breedCooldownRemainingSeconds))}`;
-      } else if (pen.troughFeed < spec.breedFeedCost) {
-        breedTitle = `Need ${spec.breedFeedCost} Feed in trough`;
-      }
+    const primaryQty = primaryYieldPerCycleForLevel(species, b.level);
+    const primaryName = ITEM_DEFINITIONS[spec.primaryYieldItem].displayName;
+    const hourly = computePenHourlyYields(species, b.level);
+    const storageFull = isBuildingStorageFull(b);
+    const cyclePct =
+      spec.cycleSeconds > 0
+        ? Math.min(100, Math.max(0, (pen.cycleSecondsElapsed / spec.cycleSeconds) * 100))
+        : 0;
+    const remSec = hasWorker
+      ? roundCountdownSeconds(Math.max(0, (spec.cycleSeconds - pen.cycleSecondsElapsed) / hungerMult))
+      : 0;
+    const statusLabel = !hasWorker
+      ? `Assign ${def.workerRoleTitle} to tend`
+      : storageFull
+        ? 'Crate full — Collect or wait for Hauler'
+        : `${primaryName} ×${primaryQty} · ${formatCountdownSeconds(remSec)} left`;
+    const hourlyParts = [
+      `${Math.round(hourly.primaryPerHour * hungerMult)} ${primaryName}/hr`,
+    ];
+    if (hourly.secondaryItem && hourly.secondaryPerHour > 0) {
+      hourlyParts.push(
+        `+${hourly.secondaryPerHour.toFixed(1).replace(/\.0$/, '')} ${ITEM_DEFINITIONS[hourly.secondaryItem].displayName}/hr`,
+      );
     }
-
-    const rehomeSummary = Object.entries(spec.rehomeReturn)
-      .filter(([, qty]) => (qty ?? 0) > 0)
-      .map(([k, qty]) => `+${fmtNum(qty ?? 0)} ${ITEM_DEFINITIONS[k as StorableItemId].displayName}`)
-      .join(', ');
-    const rehomeTitle = rehomeSummary
-      ? `Rehome ${singularName} (returns ${rehomeSummary})`
-      : `Rehome ${singularName}`;
-
-    const herdRows =
-      pen.animals.length > 0
-        ? pen.animals
-            .map((a, idx) => {
-              let summaryText: string;
-              let summaryPaused = false;
-              if (a.stage === 'BABY') {
-                const growRem = roundCountdownSeconds(
-                  (spec.babyGrowSeconds - a.cycleElapsedSeconds) / hungerMult,
-                );
-                if (!hasWorker) {
-                  summaryText = 'Paused';
-                  summaryPaused = true;
-                } else {
-                  summaryText = `Growing · ${formatCountdownSeconds(growRem)} left`;
-                }
-              } else if (a.stage === 'READY_FOR_HARVEST') {
-                summaryText = 'Matured';
-              } else if (pen.troughFeed < spec.feedPerCycle) {
-                summaryText = 'Needs Feed';
-                summaryPaused = true;
-              } else if (!hasWorker) {
-                summaryText = 'Paused';
-                summaryPaused = true;
-              } else {
-                const cycleRem = roundCountdownSeconds(
-                  (spec.cycleSeconds - a.cycleElapsedSeconds) / hungerMult,
-                );
-                const yieldLabel = spec.ongoingYieldItem
-                  ? `${ITEM_DEFINITIONS[spec.ongoingYieldItem].displayName} ×${spec.ongoingYieldQty}`
-                  : 'Maturing';
-                const cycleSuffix =
-                  a.lifespanCyclesRemaining != null
-                    ? ` · ${a.lifespanCyclesRemaining} cycle${a.lifespanCyclesRemaining === 1 ? '' : 's'} left`
-                    : '';
-                summaryText = `${yieldLabel} · ${formatCountdownSeconds(cycleRem)} left${cycleSuffix}`;
-              }
-
-              return `
-                <div class="insp-animal-line">
-                  <span class="insp-animal-ico">${icon(buildingIconFor(b.type))}</span>
-                  <div class="insp-animal-main">
-                    <strong class="insp-animal-name">${esc(singularName)} #${idx + 1}</strong>
-                    <span class="insp-animal-status ${summaryPaused ? 'is-paused' : ''}">${esc(summaryText)}</span>
-                  </div>
-                  <div class="insp-animal-actions">
-                    ${
-                      a.stage === 'READY_FOR_HARVEST'
-                        ? `<button type="button" class="insp-btn insp-btn-confirm insp-xs-btn" data-act="harvest-animal" data-aid="${esc(a.id)}">Harvest</button>`
-                        : ''
-                    }
-                    ${
-                      a.stage !== 'BABY'
-                        ? `<button type="button" class="insp-btn insp-btn-ghost insp-xs-btn" data-act="sell-animal" data-aid="${esc(a.id)}" title="${esc(rehomeTitle)}">Rehome</button>`
-                        : ''
-                    }
-                  </div>
-                </div>`;
-            })
-            .join('')
-        : `<div class="insp-empty-inline">No ${esc(singularName.toLowerCase())}s in pen yet — buy one above.</div>`;
-
-    const buyBarHtml = `
-      <div class="insp-herd-buy-bar">
-        <div class="insp-herd-buy-meta">
-          <span class="insp-acquire-label">${penHasRoom ? `Buy ${esc(singularName)}` : 'Pen Full'}</span>
-          ${
-            penHasRoom
-              ? `<div class="insp-cost-row insp-acquire-chips">${townCostChips({ items: spec.acquireCost }, state)}</div>`
-              : `<span class="insp-pane-sub">Upgrade for more slots</span>`
-          }
-        </div>
-        <button type="button" class="insp-btn insp-btn-primary insp-xs-btn insp-herd-buy-btn" data-act="buy-animal" ${!canAcquire ? 'disabled' : ''} title="${penHasRoom ? `Add ${esc(singularName)}` : 'Pen full'}">+${esc(singularName)}</button>
-      </div>`;
 
     return `
       ${head}
@@ -2033,28 +1967,31 @@ export class SideInspector {
           <div class="insp-left-middle-stack">
             <div class="tf-split-pane insp-care-pane">
               <div class="insp-pane-head">
-                <span class="insp-trough-badge" title="Owned Animal Feed: ${fmtNum(feedOwned)}">
-                  ${icon('feed')}<span>Trough <strong>${pen.troughFeed}/${maxFeed}</strong></span>
-                </span>
-                <span class="insp-pane-sub">Stock: ${fmtNum(feedOwned)}</span>
+                <span>Pasture Grazing</span>
+                <span class="insp-pane-count">${herdCount} ${esc(spec.pluralName)}</span>
               </div>
-              <div class="insp-progress insp-trough-prog"><span style="width:${feedPct}%"></span></div>
-              <div class="insp-care-actions">
-                <button type="button" class="insp-btn insp-btn-ghost insp-xs-btn" data-act="feed-one" data-qty="1" ${feedOwned <= 0 || pen.troughFeed >= maxFeed ? 'disabled' : ''} title="Add 1 Feed">+1</button>
-                <button type="button" class="insp-btn insp-btn-ghost insp-xs-btn" data-act="feed-max" data-qty="${Math.max(1, maxFeed - pen.troughFeed)}" ${feedOwned <= 0 || pen.troughFeed >= maxFeed ? 'disabled' : ''} title="Fill trough">Fill</button>
-                <button type="button" class="insp-btn insp-btn-confirm insp-xs-btn" data-act="breed-pen" ${!canBreed ? 'disabled' : ''} title="${esc(breedTitle)}">${esc(breedLabel)}</button>
-              </div>
+              <div class="insp-progress insp-trough-prog"><span style="width:${cyclePct.toFixed(1)}%"></span></div>
+              <div class="insp-farm-summary-note ${!hasWorker || storageFull ? 'is-warn' : ''}">${esc(statusLabel)}</div>
             </div>
           </div>
           ${this.renderCollectZone(state, b)}
         </div>
         <div class="tf-split-pane is-scroll insp-scroll-body ui-no-scrollbar scroll-fade-y insp-split-right">
           <div class="insp-pane-head">
-            <span>Herd</span>
-            <span class="insp-pane-count">${pen.animals.length} / ${maxAnimals}</span>
+            <span>Herd Output</span>
+            <span class="insp-pane-count">${herdCount} ${esc(spec.pluralName)} Grazing</span>
           </div>
-          ${buyBarHtml}
-          <div class="insp-animal-list">${herdRows}</div>
+          <div class="insp-summary-row">
+            ${icon(buildingIconFor(b.type))}
+            <span>Hourly Yield</span>
+            <strong>${esc(hourlyParts.join(' · '))}</strong>
+          </div>
+          <div class="insp-summary-row">
+            ${icon('clock')}
+            <span>Cycle Time</span>
+            <strong>${esc(formatDurationCompact(spec.cycleSeconds))}</strong>
+          </div>
+          <div class="insp-farm-summary-note">Free-grazing herd — no trough refills or breeding needed. Upgrade ${esc(def.displayName)} to grow your herd and output.</div>
         </div>
       </div>`;
   }
@@ -2208,6 +2145,24 @@ export class SideInspector {
       })
       .join('');
 
+    const standingRid = b.standingRecipeId ?? null;
+    const standingLabel = standingRid
+      ? ITEM_DEFINITIONS[WORKSHOP_RECIPES[standingRid].outputItem].displayName
+      : 'Off';
+    const standingChipsHtml = [
+      `<button type="button" class="insp-btn ${standingRid === null ? 'insp-btn-confirm' : 'insp-btn-ghost'} insp-xs-btn" data-act="set-standing-order" data-rid="">Off</button>`,
+      ...recipes
+        .filter(
+          (r) =>
+            thLv >= Math.max(r.unlockTownHallLevel, ITEM_DEFINITIONS[r.outputItem].unlockTownHallLevel) &&
+            b.level >= r.unlockBuildingLevel,
+        )
+        .map((r) => {
+          const active = standingRid === r.id;
+          return `<button type="button" class="insp-btn ${active ? 'insp-btn-confirm' : 'insp-btn-ghost'} insp-xs-btn" data-act="set-standing-order" data-rid="${r.id}">${esc(ITEM_DEFINITIONS[r.outputItem].displayName)}</button>`;
+        }),
+    ].join('');
+
     return `
       ${head}
       ${demolishStrip}
@@ -2221,6 +2176,12 @@ export class SideInspector {
                 <span class="insp-q-head-meta">${queueStatusHtml}<span class="insp-pane-count">${qLen} / ${qCap}</span></span>
               </div>
               ${queueBodyHtml}
+              <div class="insp-kv-divider" aria-hidden="true"></div>
+              <div class="insp-pane-head">
+                <span>Auto-Maintain</span>
+                <span class="insp-pane-count">${esc(standingLabel)}</span>
+              </div>
+              <div class="insp-care-actions" style="flex-wrap:wrap;gap:4px;">${standingChipsHtml}</div>
             </div>
           </div>
           ${this.renderCollectZone(state, b)}
@@ -2422,31 +2383,39 @@ export class SideInspector {
 
   private renderMerchant(state: TownState): string {
     const m = state.travelingMerchant;
-    if (!m) return '';
     const thLv = getTownHallLevel(state);
-    const remSec = merchantRemainingDaylightSeconds(state);
-    const leavesText = `${formatCountdownSeconds(roundCountdownSeconds(remSec))} left`;
+    const board = state.charterBoard ?? null;
+    const hasCharters = thLv >= CHARTER_UNLOCK_TH_LEVEL && board && board.orders.length > 0;
+    if (!m && !hasCharters) return '';
+
+    const remSec = m ? merchantRemainingDaylightSeconds(state) : 0;
+    const leavesText = m
+      ? `${formatCountdownSeconds(roundCountdownSeconds(remSec))} left`
+      : 'Charter Board Open';
     const caps = calculateCoreMaterialCaps(state);
     const slotCap = calculateRpgInventorySlotCap(state);
-    const totalPages = Math.max(MAX_MERCHANT_BATCHES_PER_DAY, m.batchSerial + 1);
-    const pageNum = m.batchSerial + 1;
-    const isFinalPage = pageNum >= MAX_MERCHANT_BATCHES_PER_DAY;
-    const skipBtnTitle = `Skip Page ${pageNum} for today and view Page ${pageNum + 1} of ${MAX_MERCHANT_BATCHES_PER_DAY}`;
+    const totalPages = m ? Math.max(MAX_MERCHANT_BATCHES_PER_DAY, m.batchSerial + 1) : 0;
+    const pageNum = m ? m.batchSerial + 1 : 0;
+    const isFinalPage = !m || pageNum >= MAX_MERCHANT_BATCHES_PER_DAY;
+    const skipBtnTitle = m
+      ? `Skip Page ${pageNum} for today and view Page ${pageNum + 1} of ${MAX_MERCHANT_BATCHES_PER_DAY}`
+      : '';
     const skipBtnHtml = isFinalPage
       ? ''
       : `<button type="button" class="insp-head-btn insp-skip-page-btn" data-act="merchant-trade" data-offer="${MERCHANT_SKIP_PAGE_OFFER_ID}" title="${esc(skipBtnTitle)}" aria-label="${esc(skipBtnTitle)}"><span>Skip</span><span class="insp-skip-arrow" aria-hidden="true">→</span></button>`;
     const head = this.renderHeader(
       icon('cart'),
-      'Seed Wagon',
+      m ? 'Seed Wagon & Caravan' : 'Frontier Caravan',
       leavesText,
       {
-        pillLabel: `Page ${pageNum}/${totalPages}`,
+        pillLabel: m ? `Page ${pageNum}/${totalPages}` : `${fmtNum(state.charterSeals ?? 0)} Seals`,
         extraActionsHtml: skipBtnHtml,
       },
     );
 
-    const offerRows = m.offers
-      .map((o) => {
+    const offerRows = m
+      ? m.offers
+          .map((o) => {
         const giveDef = ITEM_DEFINITIONS[o.giveItem];
         const have = getItemCount(state.inventory, o.giveItem);
         const hasEnoughGive = have >= o.giveQty;
@@ -2531,17 +2500,67 @@ export class SideInspector {
             ${statusHtml}
           </button>`;
       })
-      .join('');
+          .join('')
+      : '';
 
-    const subnoteHtml = isFinalPage
-      ? ''
-      : `<div class="insp-farm-summary-note insp-cart-subnote">Skip removes Page ${pageNum} for today · Fresh pages arrive at Dawn</div>`;
+    const charterSectionHtml = hasCharters && board
+      ? (() => {
+          const rotRem = charterRemainingSeconds(state.lastTrueTimestampMillis);
+          const rows = board.orders
+            .map((o) => {
+              const ready = canFulfillCharterOrder(state, o);
+              const costHtml = Object.entries(o.cost)
+                .filter(([, q]) => (q ?? 0) > 0)
+                .map(([k, q]) => {
+                  const need = Math.floor(q ?? 0);
+                  const have = getItemCount(state.inventory, k as StorableItemId);
+                  return `<span class="cost-chip ${have >= need ? 'is-ready' : 'is-short'}">${icon(itemIconFor(k as StorableItemId))}<span>${formatCostRatio(need, have, false)}</span></span>`;
+                })
+                .join('');
+              const rewardParts: string[] = [];
+              for (const [k, q] of Object.entries(o.reward.items ?? {})) {
+                if (q && q > 0) rewardParts.push(`+${fmtNum(q)} ${ITEM_DEFINITIONS[k as StorableItemId].displayName}`);
+              }
+              for (const [sk, q] of Object.entries(o.reward.seeds ?? {})) {
+                if (q && q > 0) rewardParts.push(`+${fmtNum(q)} ${SEED_DEFINITIONS[sk as SeedItemId].displayName}`);
+              }
+              if ((o.reward.charterSeals ?? 0) > 0) {
+                rewardParts.push(`+${o.reward.charterSeals} Seal`);
+              }
+              return `
+                <div class="insp-recipe-row ${o.claimed ? 'is-locked' : ''}">
+                  <div class="insp-recipe-info">
+                    <div class="insp-recipe-title"><strong>${esc(o.title)}</strong></div>
+                    <div class="insp-cost-row">${costHtml}</div>
+                    <div class="insp-farm-summary-note">${esc(rewardParts.join(' · '))}</div>
+                  </div>
+                  <button type="button" class="insp-btn ${o.claimed ? 'insp-btn-ghost' : ready ? 'insp-btn-confirm' : 'insp-btn-primary'} insp-xs-btn" data-act="claim-charter" data-oid="${esc(o.id)}" ${o.claimed || !ready ? 'disabled' : ''}>
+                    ${o.claimed ? 'Done' : ready ? 'Fulfill' : 'Short'}
+                  </button>
+                </div>`;
+            })
+            .join('');
+          return `
+            <div class="insp-kv-divider" aria-hidden="true"></div>
+            <div class="insp-pane-head">
+              <span>Caravan Charters</span>
+              <span class="insp-pane-count">${formatCountdownSeconds(rotRem)} · ${fmtNum(state.charterSeals ?? 0)} Seals</span>
+            </div>
+            <div class="insp-recipe-list">${rows}</div>`;
+        })()
+      : '';
+
+    const subnoteHtml =
+      m && !isFinalPage
+        ? `<div class="insp-farm-summary-note insp-cart-subnote">Skip removes Page ${pageNum} for today · Fresh pages arrive at Dawn</div>`
+        : '';
 
     return `
       ${head}
       <div class="insp-flat-list insp-scroll-body ui-no-scrollbar scroll-fade-y insp-cart-body">
         ${subnoteHtml}
-        <div class="insp-recipe-list insp-cart-list">${offerRows}</div>
+        ${m ? `<div class="insp-recipe-list insp-cart-list">${offerRows}</div>` : ''}
+        ${charterSectionHtml}
       </div>`;
   }
 }

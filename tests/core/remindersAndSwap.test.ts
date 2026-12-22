@@ -631,7 +631,7 @@ describe('Same-Footprint Building Swap & Nearby Placement Auto-Nudge', () => {
       woodBeforeRoad - (upgCost4.items.WOOD ?? 0),
     );
     const relocatedCoop = relState.tiles.find((t) => t.building?.type === 'CHICKEN_COOP')!.building!;
-    expect(buildingFootprintWidth(relocatedCoop)).toBe(10);
+    expect(buildingFootprintWidth(relocatedCoop)).toBe(8);
     expect(demolishBuilding(relState, relocatedCoop.row, relocatedCoop.col).ok).toBe(true);
 
     // 4. BATCH_TILE_ITEMS place -> upgrade -> remove enforces 50% cap-clamped refund (Exploit #1 guard)

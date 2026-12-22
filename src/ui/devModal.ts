@@ -48,7 +48,6 @@ const DEV_KEY_ITEMS: readonly StorableItemId[] = [
   'POTATO',
   'CORN',
   'FLOUR',
-  'ANIMAL_FEED',
   'BREAD',
   'EGG',
   'WOOL',

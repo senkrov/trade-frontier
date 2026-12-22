@@ -13,7 +13,6 @@ import {
   SEED_DEFINITIONS,
   STARTING_SEED_POUCH,
   SUBDIVISIONS_PER_PLOT,
-  WORKSHOP_RECIPES,
   applyDevFinishTimers,
   applyElapsedTrueTime,
   assignWorkers,
@@ -95,8 +94,8 @@ describe('Pure TH1–TH10 Progression Authority, Next-TH Unlocks & Playtest Dev 
     expect(EXCHANGE_UNLOCK_TH_LEVEL).toBe(2);
     expect(POND_FISHING_UNLOCK_TH_LEVEL).toBe(3);
     expect(ITEM_DEFINITIONS.FISH.unlockTownHallLevel).toBe(3);
-    expect(MAX_TH_RPG_INVENTORY_SLOTS).toBe(30);
-    expect(MAX_RPG_INVENTORY_SLOTS).toBe(54);
+    expect(MAX_TH_RPG_INVENTORY_SLOTS).toBe(36);
+    expect(MAX_RPG_INVENTORY_SLOTS).toBe(60);
 
     // Buildings by Town Hall tier
     expect(BUILDING_DEFINITIONS.TOWN_HALL.unlockTownHallLevel).toBe(1);
@@ -162,49 +161,44 @@ describe('Pure TH1–TH10 Progression Authority, Next-TH Unlocks & Playtest Dev 
     expect(isItemUnlockedForTownHall('CUT_STONE', 3)).toBe(false);
     expect(isItemUnlockedForTownHall('CUT_STONE', 4)).toBe(true);
 
-    // Windmill feed conversion: 2 WHEAT -> 3 ANIMAL_FEED at TH3 (alongside Chicken Coop)
-    expect(WORKSHOP_RECIPES.MILL_FEED_CARROT.unlockTownHallLevel).toBe(3);
-    expect(WORKSHOP_RECIPES.MILL_FEED_CARROT.inputs).toEqual({ WHEAT: 2 });
-    expect(WORKSHOP_RECIPES.MILL_FEED_CARROT.baseOutputQty).toBe(3);
-
-    // RPG Bag Slot checkpoints: TH1=12..TH10=30 (+2 per TH)
+    // RPG Bag Slot checkpoints: TH1=16..TH10=36 (seeds decoupled at 0 bag slots!)
     expect(
       [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((th) => rpgInventorySlotCapForTownHall(th)),
-    ).toEqual([12, 14, 16, 18, 20, 22, 24, 26, 28, 30]);
+    ).toEqual([16, 18, 20, 22, 25, 27, 29, 32, 34, 36]);
     expect(nextRpgInventorySlotUnlockForTownHall(5)).toMatchObject({
       townHallLevel: 6,
-      slots: 22,
+      slots: 27,
     });
     expect(nextRpgInventorySlotUnlockForTownHall(7)).toMatchObject({
       townHallLevel: 8,
-      slots: 26,
+      slots: 32,
     });
     expect(nextRpgInventorySlotUnlockForTownHall(9)).toMatchObject({
       townHallLevel: 10,
-      slots: 30,
+      slots: 36,
     });
     expect(nextRpgInventorySlotUnlockForTownHall(10)).toBeNull();
 
     const slotsTh3 = buildRpgInventorySlots({ BREAD: 5 }, { SEED_WHEAT: 8, SEED_POTATO: 4 }, 3);
-    expect(slotsTh3).toHaveLength(30);
-    expect(slotsTh3.filter((s) => s.kind !== 'locked')).toHaveLength(16);
-    expect(slotsTh3[16]).toMatchObject({
-      slotIndex: 16,
+    expect(slotsTh3).toHaveLength(36);
+    expect(slotsTh3.filter((s) => s.kind !== 'locked')).toHaveLength(20);
+    expect(slotsTh3[20]).toMatchObject({
+      slotIndex: 20,
       kind: 'locked',
       unlockTownHallLevel: 4,
     });
-    expect(slotsTh3[22]).toMatchObject({
-      slotIndex: 22,
+    expect(slotsTh3[27]).toMatchObject({
+      slotIndex: 27,
       kind: 'locked',
       unlockTownHallLevel: 7,
     });
-    expect(slotsTh3[26]).toMatchObject({
-      slotIndex: 26,
+    expect(slotsTh3[32]).toMatchObject({
+      slotIndex: 32,
       kind: 'locked',
       unlockTownHallLevel: 9,
     });
-    expect(slotsTh3[29]).toMatchObject({
-      slotIndex: 29,
+    expect(slotsTh3[35]).toMatchObject({
+      slotIndex: 35,
       kind: 'locked',
       unlockTownHallLevel: 10,
     });
@@ -218,7 +212,7 @@ describe('Pure TH1–TH10 Progression Authority, Next-TH Unlocks & Playtest Dev 
     expect(th1To2.buildings).not.toContain('Wood Yard');
     expect(th1To2.seedsAndLivestock.some((s) => s.includes('Corn'))).toBe(true);
     expect(th1To2.recipesAndFeatures).toContain('Barter Exchange');
-    expect(th1To2.bagSlotsDelta).toBe('+2 Bag Slots (12 → 14)');
+    expect(th1To2.bagSlotsDelta).toBe('+2 Bag Slots (16 → 18)');
 
     const th2To3 = describeNextTownHallUnlocks(2);
     expect(th2To3.nextTownHallLevel).toBe(3);
@@ -228,7 +222,7 @@ describe('Pure TH1–TH10 Progression Authority, Next-TH Unlocks & Playtest Dev 
     expect(th2To3.buildings).toContain('Granary & Barn');
     expect(th2To3.buildings).toContain('Sheep Pasture');
     expect(th2To3.recipesAndFeatures).toContain('Pond Fishing');
-    expect(th2To3.bagSlotsDelta).toBe('+2 Bag Slots (14 → 16)');
+    expect(th2To3.bagSlotsDelta).toBe('+2 Bag Slots (18 → 20)');
 
     const th3To4 = describeNextTownHallUnlocks(3);
     expect(th3To4.nextTownHallLevel).toBe(4);
@@ -238,19 +232,19 @@ describe('Pure TH1–TH10 Progression Authority, Next-TH Unlocks & Playtest Dev 
     const th6To7 = describeNextTownHallUnlocks(6);
     expect(th6To7.nextTownHallLevel).toBe(7);
     expect(th6To7.buildings).toContain('Pig Pen');
-    expect(th6To7.bagSlotsDelta).toBe('+2 Bag Slots (22 → 24)');
+    expect(th6To7.bagSlotsDelta).toBe('+2 Bag Slots (27 → 29)');
 
     const th7To8 = describeNextTownHallUnlocks(7);
     expect(th7To8.nextTownHallLevel).toBe(8);
-    expect(th7To8.bagSlotsDelta).toBe('+2 Bag Slots (24 → 26)');
+    expect(th7To8.bagSlotsDelta).toBe('+3 Bag Slots (29 → 32)');
 
     const th8To9 = describeNextTownHallUnlocks(8);
     expect(th8To9.nextTownHallLevel).toBe(9);
-    expect(th8To9.bagSlotsDelta).toBe('+2 Bag Slots (26 → 28)');
+    expect(th8To9.bagSlotsDelta).toBe('+2 Bag Slots (32 → 34)');
 
     const th9To10 = describeNextTownHallUnlocks(9);
     expect(th9To10.nextTownHallLevel).toBe(10);
-    expect(th9To10.bagSlotsDelta).toBe('+2 Bag Slots (28 → 30)');
+    expect(th9To10.bagSlotsDelta).toBe('+2 Bag Slots (34 → 36)');
 
     expect(describeNextTownHallUnlocks(10)).toEqual({
       nextTownHallLevel: null,

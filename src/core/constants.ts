@@ -364,9 +364,14 @@ export const TREE_REGROWTH_CLEARANCE_CELLS = 4;
 
 /** Pond Fishing constants (unlocked at Town Hall Lv.3; zero buffs). */
 export const POND_FISHING_UNLOCK_TH_LEVEL = 3;
-export const POND_MAX_FISH = 5;
-export const POND_FISH_REGEN_SECONDS = 240; // +1 fish every 4m per pond
-export const POND_FISH_CAST_COOLDOWN_SECONDS = 6; // 6s tactile rhythm between casts
+export const POND_MAX_FISH = 10;
+export const POND_FISH_REGEN_SECONDS = 180; // +1 fish every 3m per pond
+export const POND_FISH_CAST_COOLDOWN_SECONDS = 5; // 5s tactile rhythm between casts
+
+/** Frontier Caravan Charter Orders rotation & unlock thresholds (gold-free, XP-free, buff-free). */
+export const CHARTER_ROTATION_SECONDS = 21_600; // 6 hours
+export const CHARTER_UNLOCK_TH_LEVEL = 3;
+export const CHARTER_GRAND_UNLOCK_TH_LEVEL = 4;
 
 /** Daily Seed Wagon arrives every single day during daytime (`Dawn -> Dusk`) with 3 spacious Seed Bundle offers per page across 3 daily pages (9 bundles/day), departing once all 3 pages are skipped or sold out. */
 export const MERCHANT_DAILY_VISIT_CHANCE = 1;
@@ -801,7 +806,7 @@ export const BUILDING_DEFINITIONS: Readonly<
     maxWorkers: 1,
     consumesFoodUpkeep: true,
     description:
-      'Raises Chickens fed from the trough for Eggs and mature Chicken meat, with breeding to grow your flock.',
+      'Pasture-grazed flock of Chickens producing steady Eggs and periodic Chicken Meat. Upgrade to grow your flock.',
     workerRoleTitle: 'Rancher',
     blueprint: {
       category: 'LIVESTOCK',
@@ -819,7 +824,7 @@ export const BUILDING_DEFINITIONS: Readonly<
     maxWorkers: 1,
     consumesFoodUpkeep: true,
     description:
-      'Open meadow pasture where fed Sheep produce Wool indefinitely and breed Lambs.',
+      'Open meadow pasture where grazing Sheep produce steady Wool. Upgrade to expand your flock and yield.',
     workerRoleTitle: 'Shepherd',
     blueprint: {
       category: 'LIVESTOCK',
@@ -837,7 +842,7 @@ export const BUILDING_DEFINITIONS: Readonly<
     maxWorkers: 1,
     consumesFoodUpkeep: true,
     description:
-      'Spacious cattle pasture raising Dairy Cows for Milk and mature Beef, breeding Calves.',
+      'Pasture-grazed Dairy Cows producing steady Milk and periodic Beef. Upgrade to expand your herd.',
     workerRoleTitle: 'Rancher',
     blueprint: {
       category: 'LIVESTOCK',
@@ -855,7 +860,7 @@ export const BUILDING_DEFINITIONS: Readonly<
     maxWorkers: 1,
     consumesFoodUpkeep: true,
     description:
-      'Rustic pen for breeding Piglets and raising mature Pigs for hearty Pork.',
+      'Free-grazing timber pen raising Pigs for steady ongoing Pork. Upgrade to expand your herd.',
     workerRoleTitle: 'Rancher',
     blueprint: {
       category: 'LIVESTOCK',
@@ -873,7 +878,7 @@ export const BUILDING_DEFINITIONS: Readonly<
     maxWorkers: 1,
     consumesFoodUpkeep: true,
     description:
-      'Grinds harvested crops into Flour for baking and Animal Feed for your livestock troughs.',
+      'Grinds harvested Wheat into fine Flour for your Bakery and Smokehouse recipes.',
     workerRoleTitle: 'Miller',
     blueprint: {
       category: 'WORKSHOP',
@@ -1168,7 +1173,7 @@ export const BUILDING_CAPS_BY_TH_LEVEL: Readonly<
   DAIRY: [0, 0, 0, 0, 1, 1, 2, 2, 2, 3],
   LOOM: [0, 0, 0, 1, 2, 2, 3, 3, 3, 3],
   SAWMILL: [0, 1, 1, 1, 2, 2, 2, 3, 3, 3],
-  STONEMASON: [0, 0, 0, 1, 1, 2, 2, 2, 3, 3],
+  STONEMASON: [0, 0, 0, 1, 2, 2, 2, 3, 3, 3],
 };
 
 function clampLevel(level: number, maxLv = MAX_BUILDING_LEVEL): number {
@@ -1445,36 +1450,36 @@ export function residentCapacityForBuilding(
  * Town Hall's base scales modestly so Wood Yards, Stone Yards & Granary Barns provide the bulk.
  */
 const TH_BASE_MATERIAL_CAPS: Readonly<Record<CoreMaterialId, readonly number[]>> = {
-  WOOD:          [0, 450, 850,  950, 1_100, 1_300, 1_550, 1_850, 2_200, 2_600, 3_100],
-  STONE:         [0, 360, 700,  800,   950, 1_150, 1_400, 1_700, 2_050, 2_450, 2_900],
-  WHEAT:         [0, 150, 260,  280,   320,   380,   450,   540,   640,   760,   900],
-  MILLED_LUMBER: [0,  60, 160,  180,   220,   270,   330,   400,   480,   580,   700],
-  WOOL:          [0,  20,  30,   40,    50,    65,    80,   100,   120,   145,   175],
-  CUT_STONE:     [0,  40,  80,  110,   160,   210,   270,   340,   420,   510,   620],
-  WOVEN_CLOTH:   [0,  15,  20,   25,    35,    45,    55,    70,    85,   105,   130],
+  WOOD:          [0, 450, 850, 1_150, 1_500, 2_000, 2_600, 3_400, 4_300, 5_400, 6_600],
+  STONE:         [0, 360, 700, 1_000, 1_350, 1_800, 2_300, 3_000, 3_800, 4_800, 5_900],
+  WHEAT:         [0, 150, 260,   340,   420,   520,   650,   800,   980, 1_200, 1_450],
+  MILLED_LUMBER: [0,  60, 160,   220,   300,   400,   520,   680,   860, 1_080, 1_350],
+  WOOL:          [0,  20,  30,    55,    75,    95,   125,   160,   200,   250,   310],
+  CUT_STONE:     [0,  40,  80,   160,   240,   320,   430,   560,   720,   900, 1_120],
+  WOVEN_CLOTH:   [0,  15,  20,    35,    50,    65,    85,   110,   140,   175,   220],
 };
 
 /** Direct per-material unit cap bonuses contributed by Storage Buildings (`Lv.1..10`). */
 const WOOD_YARD_BONUS_WOOD: readonly number[] = [
-  0, 600, 1_100, 1_800, 2_800, 4_200, 6_000, 8_400, 11_500, 15_500, 20_500,
+  0, 600, 1_150, 2_000, 3_400, 5_200, 8_600, 12_800, 18_400, 25_800, 34_000,
 ];
 const WOOD_YARD_BONUS_LUMBER: readonly number[] = [
-  0, 200, 380, 650, 1_050, 1_600, 2_350, 3_350, 4_650, 6_300, 8_400,
+  0, 220, 420, 760, 1_350, 2_200, 3_450, 5_200, 7_500, 10_400, 14_000,
 ];
 const STONE_YARD_BONUS_STONE: readonly number[] = [
-  0, 550, 1_000, 1_650, 2_550, 3_800, 5_450, 7_600, 10_400, 14_000, 18_500,
+  0, 550, 1_050, 1_850, 3_100, 4_700, 7_700, 11_400, 16_400, 23_000, 30_500,
 ];
 const STONE_YARD_BONUS_CUT_STONE: readonly number[] = [
-  0, 180, 340, 580, 950, 1_450, 2_150, 3_050, 4_250, 5_800, 7_700,
+  0, 200, 380, 680, 1_200, 1_950, 3_150, 4_700, 6_800, 9_500, 12_800,
 ];
 const BARN_BONUS_WHEAT: readonly number[] = [
-  0, 220, 400, 650, 1_000, 1_450, 2_050, 2_800, 3_800, 5_100, 6_700,
+  0, 240, 450, 780, 1_250, 1_900, 2_900, 4_200, 5_900, 8_100, 10_800,
 ];
 const BARN_BONUS_WOOL: readonly number[] = [
-  0, 60, 110, 180, 280, 420, 600, 840, 1_150, 1_550, 2_050,
+  0, 65, 125, 220, 360, 560, 860, 1_280, 1_800, 2_500, 3_350,
 ];
 const BARN_BONUS_CLOTH: readonly number[] = [
-  0, 35, 65, 105, 165, 245, 350, 490, 670, 900, 1_200,
+  0, 40, 75, 130, 210, 330, 510, 760, 1_080, 1_500, 2_000,
 ];
 /** Extra RPG Inventory Bag slots granted per operational Granary & Barn (`Lv.1..10`). */
 const BARN_BONUS_INVENTORY_SLOTS: readonly number[] = [
@@ -1638,9 +1643,9 @@ export const TOWN_HALL_UPGRADE_COSTS: Readonly<Record<number, TownCost>> = {
     MILLED_LUMBER: 650,
     CUT_STONE: 480,
     WOOL: 140,
-    WOVEN_CLOTH: 70,
+    WOVEN_CLOTH: 50,
     EGG: 16,
-    CARROT_CAKE: 6,
+    CARROT_CAKE: 4,
   }),
   6: makeTownCost({
     WOOD: 5_200,
@@ -1649,9 +1654,9 @@ export const TOWN_HALL_UPGRADE_COSTS: Readonly<Record<number, TownCost>> = {
     MILLED_LUMBER: 1_400,
     CUT_STONE: 1_150,
     WOOL: 260,
-    WOVEN_CLOTH: 160,
-    CHEESE: 10,
-    SMOKED_FISH: 12,
+    WOVEN_CLOTH: 120,
+    CHEESE: 6,
+    SMOKED_FISH: 8,
   }),
   7: makeTownCost({
     WOOD: 8_500,
@@ -1660,9 +1665,9 @@ export const TOWN_HALL_UPGRADE_COSTS: Readonly<Record<number, TownCost>> = {
     MILLED_LUMBER: 2_400,
     CUT_STONE: 2_000,
     WOOL: 420,
-    WOVEN_CLOTH: 280,
-    BEEF_STEW: 10,
-    PUMPKIN_PIE: 8,
+    WOVEN_CLOTH: 210,
+    BEEF_STEW: 7,
+    PUMPKIN_PIE: 5,
   }),
   8: makeTownCost({
     WOOD: 13_000,
@@ -1671,9 +1676,9 @@ export const TOWN_HALL_UPGRADE_COSTS: Readonly<Record<number, TownCost>> = {
     MILLED_LUMBER: 3_800,
     CUT_STONE: 3_200,
     WOOL: 650,
-    WOVEN_CLOTH: 450,
-    SMOKED_HAM: 10,
-    HEARTY_POT_PIE: 10,
+    WOVEN_CLOTH: 340,
+    SMOKED_HAM: 6,
+    HEARTY_POT_PIE: 7,
   }),
   9: makeTownCost({
     WOOD: 19_500,

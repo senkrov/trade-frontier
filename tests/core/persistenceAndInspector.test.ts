@@ -4,7 +4,6 @@ import {
   applyDevFinishTimers,
   applyElapsedTrueTime,
   assignWorkers,
-  buyLivestockAnimal,
   confirmBuildPlacement,
   describeBuildingUpgrade,
   describeCottageInspector,
@@ -50,7 +49,6 @@ describe('v1.0 SaveEnvelope Persistence (saveVersion 5) & Side Inspector Helpers
         STONE: 400,
         WHEAT: 60,
         FLOUR: 40,
-        ANIMAL_FEED: 40,
         MILLED_LUMBER: 80,
         CUT_STONE: 80,
       },
@@ -81,11 +79,11 @@ describe('v1.0 SaveEnvelope Persistence (saveVersion 5) & Side Inspector Helpers
     const coopTile = state.tiles.find((t) => t.building?.type === 'CHICKEN_COOP')!;
     const bakTile = state.tiles.find((t) => t.building?.type === 'BAKERY')!;
 
-    expect(coopTile.building!.livestock!.animals.length).toBe(2);
+    expect(coopTile.building!.livestock!.species).toBe('CHICKEN');
+    expect(coopTile.building!.livestock!.yieldCycleCounter).toBe(0);
 
     state = okState(assignWorkers(state, farmTile.row, farmTile.col, 1));
     state = okState(plantFarmBed(state, farmTile.row, farmTile.col, 0, 'SEED_WHEAT'));
-    state = okState(buyLivestockAnimal(state, coopTile.row, coopTile.col));
     state = okState(assignWorkers(state, bakTile.row, bakTile.col, 1));
     state = okState(queueWorkshopRecipe(state, bakTile.row, bakTile.col, 'BAKE_BREAD'));
 
@@ -99,7 +97,7 @@ describe('v1.0 SaveEnvelope Persistence (saveVersion 5) & Side Inspector Helpers
 
     const raw = serializeTownState(state, 1_700_000_005_000);
     expect(JSON.parse(raw).saveVersion).toBe(CURRENT_SAVE_VERSION);
-    expect(CURRENT_SAVE_VERSION).toBe(6);
+    expect(CURRENT_SAVE_VERSION).toBe(7);
 
     const restored = deserializeTownState(raw);
     expect(restored).not.toBeNull();
@@ -116,9 +114,8 @@ describe('v1.0 SaveEnvelope Persistence (saveVersion 5) & Side Inspector Helpers
       restored!.tiles.find((t) => t.building?.type === 'FARM_PLOT')?.building?.cropBeds?.[0]?.seedId,
     ).toBe('SEED_WHEAT');
     expect(
-      restored!.tiles.find((t) => t.building?.type === 'CHICKEN_COOP')?.building?.livestock?.animals
-        .length,
-    ).toBe(3);
+      restored!.tiles.find((t) => t.building?.type === 'CHICKEN_COOP')?.building?.livestock?.species,
+    ).toBe('CHICKEN');
     expect(
       restored!.tiles.find((t) => t.building?.type === 'BAKERY')?.building?.craftQueue?.length,
     ).toBe(1);
@@ -142,7 +139,7 @@ describe('v1.0 SaveEnvelope Persistence (saveVersion 5) & Side Inspector Helpers
     expect(nextUnlocks.buildings.length).toBeGreaterThan(0);
     expect(nextUnlocks.seedsAndLivestock.some((s) => s.includes('Corn'))).toBe(true);
     expect(nextUnlocks.recipesAndFeatures).toContain('Barter Exchange');
-    expect(nextUnlocks.bagSlotsDelta).toBe('+2 Bag Slots (12 → 14)');
+    expect(nextUnlocks.bagSlotsDelta).toBe('+2 Bag Slots (16 → 18)');
     expect(describeNextTownHallUnlocks(10).nextTownHallLevel).toBeNull();
 
     for (let r = 20; r <= 44; r += 2) {

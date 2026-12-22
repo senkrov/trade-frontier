@@ -1,8 +1,10 @@
 import {
+  ALL_SEED_IDS,
   ITEM_DEFINITIONS,
   MAX_TOWN_FOOD_RATIONS,
   RPG_INVENTORY_MAX_SLOTS,
   SEED_DEFINITIONS,
+  SEED_POUCH_MAX_PER_VARIETY,
   buildRpgInventorySlots,
   calculateRpgInventorySlotCap,
   countUsedRpgInventorySlots,
@@ -10,6 +12,7 @@ import {
   describeTownAppetite,
   effectiveMealAppetiteGain,
   formatDurationCompact,
+  getSeedCount,
   getTownHallLevel,
   isTownHungry,
   rpgInventorySlotCapForTownHall,
@@ -66,7 +69,6 @@ function matchesFilter(
 
 function ingredientCategoryLabel(itemId: StorableItemId): string {
   const def = ITEM_DEFINITIONS[itemId];
-  if (itemId === 'ANIMAL_FEED') return 'Livestock Feed';
   if (itemId === 'FLOUR') return 'Milled Ingredient';
   if (itemId === 'FISH') return 'Fresh Catch';
   if (def.category === 'CROP') return 'Farm Crop';
@@ -261,23 +263,38 @@ export class InventoryModal {
     const barnBonusSlots = Math.max(0, capSlots - baseCapSlots);
     const slots = buildRpgInventorySlots(state.seedPouch, state.inventory, thLv, capSlots);
 
+    // Seeds live in a decoupled Seed Pouch (`0` RPG Bag slots, cap 999 per variety).
+    const seedPouchSlots: RpgInventoryFilledSlot[] = [];
+    for (const seedId of ALL_SEED_IDS) {
+      const qty = getSeedCount(state.seedPouch, seedId);
+      if (qty > 0) {
+        seedPouchSlots.push({
+          slotIndex: 1000 + seedPouchSlots.length,
+          kind: 'seed',
+          seedId,
+          quantity: qty,
+          maxStack: SEED_POUCH_MAX_PER_VARIETY,
+        });
+      }
+    }
+
     const filledIndexed: { readonly index: number; readonly slot: RpgInventoryFilledSlot }[] = [];
-    let seedCount = 0;
+    const seedCount = seedPouchSlots.length;
     let ingredientCount = 0;
     let mealCount = 0;
     for (let i = 0; i < slots.length; i += 1) {
       const s = slots[i]!;
-      if (s.kind === 'seed' || s.kind === 'ingredient' || s.kind === 'food') {
+      if (s.kind === 'ingredient' || s.kind === 'food') {
         filledIndexed.push({ index: i, slot: s });
-        if (s.kind === 'seed') seedCount += 1;
-        else if (s.kind === 'ingredient') ingredientCount += 1;
+        if (s.kind === 'ingredient') ingredientCount += 1;
         else mealCount += 1;
       }
     }
 
-    const matchingIndexed = filledIndexed.filter((entry) =>
-      matchesFilter(entry.slot, this.activeFilter),
-    );
+    const matchingIndexed =
+      this.activeFilter === 'seeds'
+        ? seedPouchSlots.map((slot) => ({ index: slot.slotIndex, slot }))
+        : filledIndexed.filter((entry) => matchesFilter(entry.slot, this.activeFilter));
     const usedSlots = countUsedRpgInventorySlots(state.seedPouch, state.inventory);
 
     const selectedEntry =
@@ -311,10 +328,10 @@ export class InventoryModal {
       barnBonusSlots > 0
         ? `<span class="rpg-barn-bonus-pill" title="Extra bag slots from your Granary &amp; Barn">+${barnBonusSlots} Barn</span>`
         : '';
-    const summaryHtml = `
-      ${barnBonusHtml}
-      <span class="rpg-slots-pill ${usedSlots >= capSlots ? 'is-full' : ''}">${usedSlots} / ${capSlots} Slots</span>
-    `;
+    const summaryHtml =
+      this.activeFilter === 'seeds'
+        ? `<span class="rpg-barn-bonus-pill" title="Seeds never take up RPG Bag slots">Seed Pouch · 0 Bag Slots</span>`
+        : `${barnBonusHtml}<span class="rpg-slots-pill ${usedSlots >= capSlots ? 'is-full' : ''}">${usedSlots} / ${capSlots} Slots</span>`;
     if (summaryHtml !== this.lastSummaryHtml) {
       this.lastSummaryHtml = summaryHtml;
       this.summaryEl.innerHTML = summaryHtml;

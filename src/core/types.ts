@@ -326,16 +326,20 @@ export interface PlacedBuilding {
   readonly builderArrived?: boolean;
   /** False while a newly assigned or relocated building worker/hauler is still walking ("En route") to the plot. */
   readonly workerArrived?: boolean;
-  /** Open-air plantable crop beds (`FARM_PLOT` only: 1/2/4/6 beds across Lv.1..10). */
+  /** Open-air plantable crop beds (`FARM_PLOT` only: 2..11 beds across Lv.1..10). */
   readonly cropBeds?: readonly FarmBedState[];
+  /** When enabled on a `FARM_PLOT`, harvested beds automatically replant `lastSeedId` from `seedPouch`. */
+  readonly autoReplant?: boolean;
   /** Local Farm Plot water barrel supply (`0..farmMaxWaterForLevel(level)`). */
   readonly waterCurrent?: number;
   /** Authoritative active bucket-fetching trip between `FARM_PLOT` and `TOWN_WELL`. */
   readonly waterTrip?: WaterFetchTripState | null;
-  /** Livestock herd, feed trough & breeding cooldown (`CHICKEN_COOP`, `SHEEP_PASTURE`, `COW_PASTURE`, `PIG_PEN`). */
+  /** Breeding-free zero-trough livestock pen (`CHICKEN_COOP`, `SHEEP_PASTURE`, `COW_PASTURE`, `PIG_PEN`). */
   readonly livestock?: LivestockPenState | null;
   /** Unified recipe queue across all 7 workshops (`WINDMILL`, `BAKERY`, `SMOKEHOUSE`, `DAIRY`, `LOOM`, `SAWMILL`, `STONEMASON`). */
   readonly craftQueue?: readonly CraftQueueSlot[];
+  /** Optional auto-maintain recipe executed automatically when `craftQueue` is empty and destination room allows. */
+  readonly standingRecipeId?: WorkshopRecipeId | null;
   /** Authoritative weight-based active hauling trip (`WOOD_STORAGE`, `STONE_STORAGE`, `GRANARY_BARN`). */
   readonly haulerTrip?: HaulerTripState | null;
 }
@@ -425,6 +429,33 @@ export interface TravelingMerchantState {
   readonly offers: readonly TravelingMerchantOffer[];
 }
 
+export type CharterOrderSlotKind =
+  | 'SURPLUS_FREIGHT'
+  | 'PROVISION_CRATE'
+  | 'GRAND_CHARTER';
+
+export interface CharterOrderReward {
+  readonly items?: ItemBag;
+  readonly seeds?: SeedPouch;
+  readonly charterSeals?: number;
+}
+
+export interface CharterOrder {
+  readonly id: string;
+  readonly slotIndex: 0 | 1 | 2;
+  readonly kind: CharterOrderSlotKind;
+  readonly title: string;
+  readonly cost: ItemBag;
+  readonly reward: CharterOrderReward;
+  readonly claimed: boolean;
+}
+
+export interface CharterBoardState {
+  readonly rotationIndex: number;
+  readonly townHallLevel: number;
+  readonly orders: readonly CharterOrder[];
+}
+
 export type NatureFindKind =
   | 'WILD_SEEDS'
   | 'FALLEN_BRANCH'
@@ -472,6 +503,10 @@ export interface TownState {
   readonly ponds: readonly NaturalPond[];
   readonly travelingMerchant?: TravelingMerchantState | null;
   readonly merchantLastRolledDay?: number;
+  /** 6-hour rotating Frontier Caravan Charter Orders (unlocks at TH3; 3rd Grand Charter at TH4+). */
+  readonly charterBoard?: CharterBoardState | null;
+  /** Permanent cosmetic prestige count earned from completing Grand Charter Orders. */
+  readonly charterSeals?: number;
   readonly natureFinds?: readonly NatureFind[];
   readonly natureFindRemainderSeconds?: number;
   readonly natureFindRollCount?: number;
@@ -569,7 +604,7 @@ export interface PlacementPreviewState {
   readonly upgradeTargetLevel?: number | null;
 }
 
-export const CURRENT_SAVE_VERSION = 6 as const;
+export const CURRENT_SAVE_VERSION = 7 as const;
 
 export interface SaveEnvelope {
   readonly saveVersion: typeof CURRENT_SAVE_VERSION;

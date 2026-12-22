@@ -14,7 +14,6 @@ import {
   applyDevFinishTimers,
   applyElapsedTrueTime,
   calculateCoreMaterialCaps,
-  calculateRpgInventorySlotCap,
   collectNatureFind,
   computeMapMicroBounds,
   confirmBuildPlacement,
@@ -185,7 +184,6 @@ describe('v1.0 Active Play: Daily 3-Offer × 3-Page Seed Wagon & Instant 1-Tap N
       const offer1 = visit.offers[1]!;
       const offer2 = visit.offers[2]!;
       const caps = calculateCoreMaterialCaps(base);
-      const slotCap = calculateRpgInventorySlotCap(base);
 
       // 1. Insufficient items rejected without mutation
       const poorState: TownState = {
@@ -197,11 +195,18 @@ describe('v1.0 Active Play: Daily 3-Offer × 3-Page Seed Wagon & Instant 1-Tap N
       };
       expectFailureCode(executeMerchantTrade(poorState, offer1.id), 'INSUFFICIENT_RESOURCES');
 
-      // 2. Full RPG Inventory slots reject seed trade cleanly without mutation
+      // 2. Full decoupled Seed Pouch (999/999) rejects seed trade cleanly without mutation
       const fullSlotsState: TownState = {
         ...base,
         travelingMerchant: visit,
-        seedPouch: { SEED_WHEAT: slotCap * 40 },
+        seedPouch: {
+          SEED_WHEAT: 999,
+          SEED_CORN: 999,
+          SEED_CARROT: 999,
+          SEED_POTATO: 999,
+          SEED_CABBAGE: 999,
+          SEED_PUMPKIN: 999,
+        },
         inventory: {
           [offer1.giveItem]: offer1.giveQty + 50,
         },
@@ -297,7 +302,6 @@ describe('v1.0 Active Play: Daily 3-Offer × 3-Page Seed Wagon & Instant 1-Tap N
           WOOL: 500,
           WOVEN_CLOTH: 500,
           FLOUR: 100,
-          ANIMAL_FEED: 100,
         },
         seedPouch: {},
       };

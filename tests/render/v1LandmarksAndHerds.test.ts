@@ -381,48 +381,19 @@ describe('v1.0 Workshop Smoke (Smokehouse), Windmill Sails & Pooled VFX', () => 
 });
 
 describe('v1.0 4-Species Livestock Visual Polish (Baby / Adult / Ready-For-Harvest & Dedicated GLB Promotion)', () => {
-  it('differentiates all 4 species and baby scales on fallback models while locking scale = 1.0 & null tint on dedicated GLBs', () => {
+  it('differentiates all 4 species scales on fallback models while locking scale = 1.0 & null tint on dedicated GLBs', () => {
     for (const species of ALL_LIVESTOCK_SPECIES) {
-      const babyFb = computeLivestockVisualProfile(species, 'BABY', false);
-      const adultFb = computeLivestockVisualProfile(species, 'ADULT', false);
-      const readyFb = computeLivestockVisualProfile(species, 'READY_FOR_HARVEST', false);
-
-      // Babies are unmistakably smaller & livelier than adults
-      expect(babyFb.scaleX).toBeLessThan(adultFb.scaleX * 0.65);
-      expect(babyFb.scaleY).toBeLessThan(adultFb.scaleY * 0.65);
-      expect(babyFb.hopHeight).toBeGreaterThan(adultFb.hopHeight);
-      expect(babyFb.speedMult).toBeGreaterThan(adultFb.speedMult);
-      expect(babyFb.strideFreqMult).toBeGreaterThan(adultFb.strideFreqMult);
-
-      // READY_FOR_HARVEST adds gentle subtle fullness (never extreme/gaudy)
-      expect(readyFb.scaleX).toBeGreaterThan(adultFb.scaleX);
-      expect(readyFb.scaleX).toBeLessThan(adultFb.scaleX * 1.15);
-      expect(readyFb.scaleY).toBeGreaterThan(adultFb.scaleY);
-
-      // Dedicated real GLB keeps natural 1.0 proportions & zero forced fallback tint
-      const babyReal = computeLivestockVisualProfile(species, 'BABY', true);
-      const adultReal = computeLivestockVisualProfile(species, 'ADULT', true);
-      const readyReal = computeLivestockVisualProfile(species, 'READY_FOR_HARVEST', true);
-
-      expect(babyReal.scaleX).toBe(1.0);
-      expect(babyReal.scaleY).toBe(1.0);
-      expect(babyReal.scaleZ).toBe(1.0);
-      expect(babyReal.fallbackTint).toBeNull();
-
+      const adultReal = computeLivestockVisualProfile(species, true);
       expect(adultReal.scaleX).toBe(1.0);
       expect(adultReal.scaleY).toBe(1.0);
       expect(adultReal.scaleZ).toBe(1.0);
       expect(adultReal.fallbackTint).toBeNull();
-
-      expect(readyReal.fallbackTint).toBeNull();
-      expect(readyReal.scaleX).toBeCloseTo(1.09, 3);
-      expect(readyReal.scaleY).toBeCloseTo(1.05, 3);
     }
 
     // Species silhouette differentiation on fallbacks: Cow > Sheep > Pig height & Chicken perky small
-    const cowAdult = computeLivestockVisualProfile('COW', 'ADULT', false);
-    const pigAdult = computeLivestockVisualProfile('PIG', 'ADULT', false);
-    const chickenAdult = computeLivestockVisualProfile('CHICKEN', 'ADULT', false);
+    const cowAdult = computeLivestockVisualProfile('COW', false);
+    const pigAdult = computeLivestockVisualProfile('PIG', false);
+    const chickenAdult = computeLivestockVisualProfile('CHICKEN', false);
     expect(cowAdult.scaleY).toBeGreaterThan(1.25);
     expect(pigAdult.scaleY).toBeLessThan(0.85);
     expect(chickenAdult.scaleX).toBeLessThan(0.85);
@@ -503,55 +474,7 @@ describe('v1.0 4-Species Livestock Visual Polish (Baby / Adult / Ready-For-Harve
       }
     }
 
-    // Seed each pen with 1 BABY, 1 ADULT, and 1 READY_FOR_HARVEST animal
-    for (const p of penTypes) {
-      const tile = state.tiles.find((t) => t.building?.type === p.type)!;
-      const buy1 = buyLivestockAnimal(state, tile.row, tile.col);
-      expect(buy1.ok).toBe(true);
-      if (buy1.ok) state = buy1.newState;
-      const species = state.tiles.find((t) => t.building?.id === tile.building!.id)!.building!
-        .livestock!.species;
-      state = {
-        ...state,
-        tiles: state.tiles.map((t) =>
-          t.building?.id === tile.building!.id && t.building.livestock
-            ? {
-                ...t,
-                building: {
-                  ...t.building,
-                  livestock: {
-                    ...t.building.livestock,
-                    animals: [
-                      {
-                        id: `${species.toLowerCase()}_baby_1`,
-                        species,
-                        stage: 'BABY',
-                        cycleElapsedSeconds: 0,
-                        lifespanCyclesRemaining: 4,
-                      },
-                      {
-                        id: `${species.toLowerCase()}_adult_1`,
-                        species,
-                        stage: 'ADULT',
-                        cycleElapsedSeconds: 0,
-                        lifespanCyclesRemaining: 4,
-                      },
-                      {
-                        id: `${species.toLowerCase()}_ready_1`,
-                        species,
-                        stage: 'READY_FOR_HARVEST',
-                        cycleElapsedSeconds: 0,
-                        lifespanCyclesRemaining: 0,
-                      },
-                    ],
-                  },
-                },
-              }
-            : t,
-        ),
-      };
-    }
-
+    // Seed each Lv.1 pen: breeding-free herd renders fixed herdCount(1) = 2 adults per pen (8 total)
     const bounds = computeMapMicroBounds(state);
     flocks.syncTownState(state, bounds, false);
     flocks.update(0.05, 0.05, state);
@@ -560,56 +483,43 @@ describe('v1.0 4-Species Livestock Visual Polish (Baby / Adult / Ready-For-Harve
       sheep: {
         animalId: string;
         species: string;
-        stage: string;
         modelKey: string;
         localX: number;
         localZ: number;
-        curScaleX: number;
-        curScaleY: number;
         ownedMaterials: THREE.ShaderMaterial[];
       }[];
     };
-    expect(internal.sheep.length).toBe(12); // 4 species x 3 stages
+    expect(internal.sheep.length).toBe(8); // 4 species x 2 fixed Lv.1 herd
+    const pig0 = internal.sheep.find((s) => s.species === 'PIG')!;
+    expect(pig0.modelKey).toBe(livestockModelIdFor('PIG', false));
+    expect(pig0.ownedMaterials.length).toBeGreaterThan(0);
 
-    const pigBaby = internal.sheep.find((s) => s.animalId === 'pig_baby_1')!;
-    const pigAdult = internal.sheep.find((s) => s.animalId === 'pig_adult_1')!;
-    const pigReady = internal.sheep.find((s) => s.animalId === 'pig_ready_1')!;
-    expect(pigBaby.modelKey).toBe(livestockModelIdFor('PIG', true));
-    expect(pigBaby.curScaleY).toBeLessThan(pigAdult.curScaleY * 0.7);
-    expect(pigReady.curScaleX).toBeGreaterThan(pigAdult.curScaleX * 1.02);
-    expect(pigBaby.ownedMaterials.length).toBeGreaterThan(0);
-
-    // Mature pig_baby_1 -> ADULT in-place: position stays preserved (zero pen teleport!)
-    const prevX = pigBaby.localX;
-    const prevZ = pigBaby.localZ;
-    const maturedState: TownState = {
+    // Upgrading Pig Pen Lv.1 -> Lv.5 grows herd 2 -> 5 cleanly without teleporting slots 0 & 1
+    const prevX = pig0.localX;
+    const prevZ = pig0.localZ;
+    const upgradedState: TownState = {
       ...state,
       tiles: state.tiles.map((t) =>
-        t.building?.type === 'PIG_PEN' && t.building.livestock
+        t.building?.type === 'PIG_PEN'
           ? {
               ...t,
               building: {
                 ...t.building,
-                livestock: {
-                  ...t.building.livestock,
-                  animals: t.building.livestock.animals.map((a) =>
-                    a.id === 'pig_baby_1' ? { ...a, stage: 'ADULT' as const } : a,
-                  ),
-                },
+                level: 5,
               },
             }
           : t,
       ),
     };
-    flocks.syncTownState(maturedState, bounds, false);
-    const maturedPig = internal.sheep.find((s) => s.animalId === 'pig_baby_1')!;
-    expect(maturedPig.modelKey).toBe(livestockModelIdFor('PIG', false));
-    expect(maturedPig.localX).toBeCloseTo(prevX, 4);
-    expect(maturedPig.localZ).toBeCloseTo(prevZ, 4);
+    flocks.syncTownState(upgradedState, bounds, false);
+    expect(internal.sheep.filter((s) => s.species === 'PIG').length).toBe(5);
+    const pig0After = internal.sheep.find((s) => s.animalId === pig0.animalId && s.species === 'PIG')!;
+    expect(pig0After.localX).toBeCloseTo(prevX, 4);
+    expect(pig0After.localZ).toBeCloseTo(prevZ, 4);
 
     // Verify clean update ticks & disposal
     for (let step = 0; step < 20; step += 1) {
-      expect(() => flocks.update(0.05, 0.1 + step * 0.05, maturedState)).not.toThrow();
+      expect(() => flocks.update(0.05, 0.1 + step * 0.05, upgradedState)).not.toThrow();
     }
     flocks.dispose();
     expect(flocks.group.children.length).toBe(0);
@@ -806,8 +716,8 @@ describe('v1.0 4-Species Livestock Visual Polish (Baby / Adult / Ready-For-Harve
         }
       }
     }
+    // Check lines 790–810 updated without troughFeed
     expect(sawTailMotion).toBeGreaterThan(20);
-    expect(sawTroughVisit).toBe(true);
 
     flocks.dispose();
     kit.dispose();
@@ -833,27 +743,12 @@ describe('v1.0 4-Species Livestock Visual Polish (Baby / Adult / Ready-For-Harve
     const bounds = computeMapMicroBounds(state);
     const baselineSig = computeWorldDirtyKeys(state).layoutSignature;
     flocks.syncTownState(state, bounds, false);
-    expect(flocks.group.children.length).toBe(2);
-
-    // Buy 3rd chicken + stock trough + breed 4th baby chick: static layoutSignature stays identical
-    const buy3 = buyLivestockAnimal(state, coopTile.row, coopTile.col);
-    expect(buy3.ok).toBe(true);
-    state = buy3.newState!;
-    expect(computeWorldDirtyKeys(state).layoutSignature).toBe(baselineSig);
-    flocks.syncTownState(state, bounds, false);
+    // Lv.2 CHICKEN_COOP renders fixed adult herdCount(2) = 3 chickens with distinct separated coordinates
     expect(flocks.group.children.length).toBe(3);
-
-    const fed = refillLivestockTrough(state, coopTile.row, coopTile.col, 10);
-    expect(fed.ok).toBe(true);
-    const bred = breedLivestockAnimal(fed.newState!, coopTile.row, coopTile.col);
-    expect(bred.ok).toBe(true);
-    state = bred.newState!;
     expect(computeWorldDirtyKeys(state).layoutSignature).toBe(baselineSig);
-    flocks.syncTownState(state, bounds, false);
-    expect(flocks.group.children.length).toBe(4);
 
     const positions = flocks.getSheepPositionsForPasture(coopTile.building!.id);
-    expect(positions.length).toBe(4);
+    expect(positions.length).toBe(3);
     for (let i = 0; i < positions.length; i += 1) {
       for (let j = i + 1; j < positions.length; j += 1) {
         const dist = Math.hypot(

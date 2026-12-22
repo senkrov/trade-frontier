@@ -9,6 +9,7 @@ import {
   findBuildingPickupCoord,
   isRimBuildingType,
   isWalkableForVillager,
+  livestockPenVisualScaleForLevel,
   type ApproachCandidate,
   type BuildingType,
   type GridCoord,
@@ -206,35 +207,36 @@ function getLocalYardFor(type: BuildingType, level: number): LocalYardSpec {
     case 'CHICKEN_COOP':
     case 'COW_PASTURE':
     case 'PIG_PEN': {
-      // Open-air expanding livestock pens (`8×8` Lv.1–3, `10×10` Lv.4–5, `12×12` Lv.6–10):
-      // Sunny central paddock clear of deepened West/NW/North shelters, troughs, open front gate & SE rain-hood pallet.
+      // Compact open-air livestock pens (`8×8` Lv.1–4, `10×10` Lv.5–10):
+      // Scale coordinates proportionally to match `livestockPenVisualScaleForLevel(level)`.
+      const s = livestockPenVisualScaleForLevel(level);
       if (level <= 3) {
         return {
           sources: [
-            { lx: 0.26, lz: 0.34, lookLx: -0.18, lookLz: -0.22, action: 'tend', dwellMinSec: 4.5, dwellMaxSec: 6.8 },
-            { lx: 0.44, lz: -0.18, lookLx: 0.96, lookLz: -0.44, action: 'tend', dwellMinSec: 4.2, dwellMaxSec: 6.2 },
+            { lx: 0.26 * s, lz: 0.34 * s, lookLx: -0.18 * s, lookLz: -0.22 * s, action: 'tend', dwellMinSec: 4.5, dwellMaxSec: 6.8 },
+            { lx: 0.44 * s, lz: -0.18 * s, lookLx: 0.96 * s, lookLz: -0.44 * s, action: 'tend', dwellMinSec: 4.2, dwellMaxSec: 6.2 },
           ],
-          pile: { lx: 0.34, lz: 1.18, lookLx: 1.18, lookLz: 1.19, action: 'inspect', dwellMinSec: 2.4, dwellMaxSec: 3.6 },
-          standbyPorch: { lx: -0.35, lz: 1.08, lookLx: -0.35, lookLz: 1.85, action: 'inspect', dwellMinSec: 3.0, dwellMaxSec: 5.0 },
+          pile: { lx: 0.34 * s, lz: 1.18 * s, lookLx: 1.18 * s, lookLz: 1.19 * s, action: 'inspect', dwellMinSec: 2.4, dwellMaxSec: 3.6 },
+          standbyPorch: { lx: -0.35 * s, lz: 1.08 * s, lookLx: -0.35 * s, lookLz: 1.85 * s, action: 'inspect', dwellMinSec: 3.0, dwellMaxSec: 5.0 },
         };
       }
       if (level <= 5) {
         return {
           sources: [
-            { lx: 0.28, lz: 0.48, lookLx: -0.24, lookLz: -0.28, action: 'tend', dwellMinSec: 4.5, dwellMaxSec: 6.8 },
-            { lx: 0.68, lz: -0.24, lookLx: 1.38, lookLz: -0.54, action: 'tend', dwellMinSec: 4.2, dwellMaxSec: 6.2 },
+            { lx: 0.28 * s, lz: 0.48 * s, lookLx: -0.24 * s, lookLz: -0.28 * s, action: 'tend', dwellMinSec: 4.5, dwellMaxSec: 6.8 },
+            { lx: 0.68 * s, lz: -0.24 * s, lookLx: 1.38 * s, lookLz: -0.54 * s, action: 'tend', dwellMinSec: 4.2, dwellMaxSec: 6.2 },
           ],
-          pile: { lx: 0.82, lz: 1.68, lookLx: 1.68, lookLz: 1.69, action: 'inspect', dwellMinSec: 2.4, dwellMaxSec: 3.6 },
-          standbyPorch: { lx: -0.35, lz: 1.56, lookLx: -0.35, lookLz: 2.35, action: 'inspect', dwellMinSec: 3.0, dwellMaxSec: 5.0 },
+          pile: { lx: 0.82 * s, lz: 1.68 * s, lookLx: 1.68 * s, lookLz: 1.69 * s, action: 'inspect', dwellMinSec: 2.4, dwellMaxSec: 3.6 },
+          standbyPorch: { lx: -0.35 * s, lz: 1.56 * s, lookLx: -0.35 * s, lookLz: 2.35 * s, action: 'inspect', dwellMinSec: 3.0, dwellMaxSec: 5.0 },
         };
       }
       return {
         sources: [
-          { lx: 0.34, lz: 0.62, lookLx: -0.32, lookLz: -0.34, action: 'tend', dwellMinSec: 4.5, dwellMaxSec: 6.8 },
-          { lx: 0.96, lz: -0.32, lookLx: 1.82, lookLz: -0.64, action: 'tend', dwellMinSec: 4.2, dwellMaxSec: 6.2 },
+          { lx: 0.34 * s, lz: 0.62 * s, lookLx: -0.32 * s, lookLz: -0.34 * s, action: 'tend', dwellMinSec: 4.5, dwellMaxSec: 6.8 },
+          { lx: 0.96 * s, lz: -0.32 * s, lookLx: 1.82 * s, lookLz: -0.64 * s, action: 'tend', dwellMinSec: 4.2, dwellMaxSec: 6.2 },
         ],
-        pile: { lx: 1.30, lz: 2.18, lookLx: 2.18, lookLz: 2.19, action: 'inspect', dwellMinSec: 2.4, dwellMaxSec: 3.6 },
-        standbyPorch: { lx: -0.35, lz: 2.06, lookLx: -0.35, lookLz: 2.85, action: 'inspect', dwellMinSec: 3.0, dwellMaxSec: 5.0 },
+        pile: { lx: 1.30 * s, lz: 2.18 * s, lookLx: 2.18 * s, lookLz: 2.19 * s, action: 'inspect', dwellMinSec: 2.4, dwellMaxSec: 3.6 },
+        standbyPorch: { lx: -0.35 * s, lz: 2.06 * s, lookLx: -0.35 * s, lookLz: 2.85 * s, action: 'inspect', dwellMinSec: 3.0, dwellMaxSec: 5.0 },
       };
     }
 
@@ -793,7 +795,6 @@ export function getDynamicLivestockStations(
   building: PlacedBuilding,
 ): readonly WorldWorkStation[] {
   const bounds = computePlotWorldBounds(building, 0.34);
-  const penSubunits = Math.min(bounds.fw, bounds.fh);
 
   let troughCoords: {
     readonly lx: number;
@@ -804,7 +805,7 @@ export function getDynamicLivestockStations(
   let paddockSpecs: readonly [LocalStationSpec, LocalStationSpec];
 
   const tier = buildingTierForLevel(building.level);
-  if (penSubunits <= 8) {
+  if (building.level <= 3) {
     switch (building.type) {
       case 'CHICKEN_COOP':
         troughCoords = { lx: -0.72, lz: 0.22, lookLx: -1.29, lookLz: 0.22 };
@@ -843,7 +844,7 @@ export function getDynamicLivestockStations(
         dwellMaxSec: 6.2,
       },
     ];
-  } else if (penSubunits <= 10) {
+  } else if (building.level <= 5) {
     switch (building.type) {
       case 'CHICKEN_COOP':
         troughCoords = { lx: -1.20, lz: 0.22, lookLx: -1.79, lookLz: 0.22 };
@@ -920,17 +921,24 @@ export function getDynamicLivestockStations(
     ];
   }
 
-  const troughSpec: LocalStationSpec = {
-    ...troughCoords,
+  const s = livestockPenVisualScaleForLevel(building.level);
+  const scaledTrough: LocalStationSpec = {
+    lx: troughCoords.lx * s,
+    lz: troughCoords.lz * s,
+    lookLx: troughCoords.lookLx * s,
+    lookLz: troughCoords.lookLz * s,
     action: 'feed_trough',
     dwellMinSec: 4.0,
     dwellMaxSec: 6.0,
   };
-
-  const hasTroughFeed = (building.livestock?.troughFeed ?? 0) > 0;
-  const localList: readonly LocalStationSpec[] = hasTroughFeed
-    ? [troughSpec, paddockSpecs[0], paddockSpecs[1]]
-    : paddockSpecs;
+  const scaledPaddock: readonly LocalStationSpec[] = paddockSpecs.map((p) => ({
+    ...p,
+    lx: p.lx * s,
+    lz: p.lz * s,
+    lookLx: p.lookLx * s,
+    lookLz: p.lookLz * s,
+  }));
+  const localList: readonly LocalStationSpec[] = [scaledTrough, scaledPaddock[0]!, scaledPaddock[1]!];
 
   return localList.map((spec) => toWorldStation(building, spec, bounds));
 }

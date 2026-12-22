@@ -377,16 +377,13 @@ function isBuildingWorkerPaused(_state: TownState, b: PlacedBuilding): boolean {
   }
   const hasPlantedBeds =
     b.type === 'FARM_PLOT' && Boolean(b.cropBeds?.some((bed) => bed.seedId !== null));
-  const livestockIdle =
-    isLivestockBuildingType(b.type) &&
-    ((b.livestock?.animals.length ?? 0) === 0 || (b.livestock?.troughFeed ?? 0) <= 0);
   return (
     !isBuildingOperational(b) ||
     (b.type === 'FARM_PLOT' && !hasPlantedBeds) ||
     (isRawProducerType(b.type) && isBuildingStorageFull(b)) ||
-    (isLivestockBuildingType(b.type) && (livestockIdle || isBuildingStorageFull(b))) ||
+    (isLivestockBuildingType(b.type) && isBuildingStorageFull(b)) ||
     (isWorkshopBuildingType(b.type) &&
-      ((b.craftQueue?.length ?? 0) === 0 || isBuildingStorageFull(b)))
+      ((b.craftQueue?.length ?? 0) === 0 && !b.standingRecipeId || isBuildingStorageFull(b)))
   );
 }
 
@@ -1425,8 +1422,7 @@ export function pickUtilityIdleGoal(params: UtilityGoalPickParams): UtilityGoalP
       if (watchedBuildingIds.has(b.id)) continue;
 
       const isScaffold = b.isUnderConstruction;
-      const isLivelyPen =
-        isLivestockBuildingType(b.type) && (b.livestock?.animals.length ?? 0) > 0;
+      const isLivelyPen = isLivestockBuildingType(b.type) && !isScaffold;
       const isBusyWork =
         !isScaffold && b.assignedWorkers > 0 && !isBuildingWorkerPaused(state, b);
       if (!isScaffold && !isLivelyPen && !isBusyWork) continue;

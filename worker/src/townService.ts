@@ -1,5 +1,6 @@
 import {
   collectNatureFind,
+  executeCharterOrder,
   executeMerchantTrade,
   fishPond,
   stockPantryWithItem,
@@ -47,8 +48,6 @@ import {
   applyElapsedTrueTime,
   assignWorkers,
   batchTileItems,
-  breedLivestockAnimal,
-  buyLivestockAnimal,
   cancelWorkshopRecipe,
   collectBuildingItem,
   compostInventoryItem,
@@ -56,15 +55,16 @@ import {
   demolishBuilding,
   discardSeedItem,
   getTownHallLevel,
-  harvestReadyAnimal,
+  harvestAllFarmBeds,
   markJobWorkerArrived,
   moveBuilding,
   placeTileItem,
+  plantAllFarmBeds,
   plantFarmBed,
   queueWorkshopRecipe,
-  refillLivestockTrough,
   removeTileItem,
-  sellLivestockAnimal,
+  setFarmAutoReplant,
+  setWorkshopStandingOrder,
   startObstacleClear,
   startPondFill,
   startTreeChop,
@@ -162,6 +162,7 @@ export async function loadAndStepTown(
     clockSource: 'Server Clock',
     isNtpSynced: true,
     simulateVirtualHaulers: true,
+    useFastTravelHeuristic: true,
     autoCompleteArrivedClearing: offlineElapsedSeconds >= 30,
     fastOfflineCatchup: offlineElapsedSeconds >= FAST_OFFLINE_CATCHUP_THRESHOLD_SECONDS,
   });
@@ -195,6 +196,8 @@ function hasDiscreteStateTransition(before: TownState, after: TownState): boolea
     before.dayNumber !== after.dayNumber ||
     before.pantryRations !== after.pantryRations ||
     (before.harvestSerial ?? 0) !== (after.harvestSerial ?? 0) ||
+    (before.charterSeals ?? 0) !== (after.charterSeals ?? 0) ||
+    (before.charterBoard?.rotationIndex ?? -1) !== (after.charterBoard?.rotationIndex ?? -1) ||
     before.wildTrees.length !== after.wildTrees.length ||
     before.groundObstacles.length !== after.groundObstacles.length ||
     before.ponds.length !== after.ponds.length ||
@@ -239,31 +242,12 @@ function hasDiscreteStateTransition(before: TownState, after: TownState): boolea
       (bBefore.waterTrip?.phase ?? null) !== (bAfter.waterTrip?.phase ?? null) ||
       (bBefore.haulerTrip?.phase ?? null) !== (bAfter.haulerTrip?.phase ?? null) ||
       (bBefore.craftQueue?.length ?? 0) !== (bAfter.craftQueue?.length ?? 0) ||
+      (bBefore.standingRecipeId ?? null) !== (bAfter.standingRecipeId ?? null) ||
+      Boolean(bBefore.autoReplant) !== Boolean(bAfter.autoReplant) ||
+      (bBefore.livestock?.yieldCycleCounter ?? -1) !== (bAfter.livestock?.yieldCycleCounter ?? -1) ||
       !shallowEqualNumericRecord(bBefore.storedItems, bAfter.storedItems)
     ) {
       return true;
-    }
-    const penBefore = bBefore.livestock;
-    const penAfter = bAfter.livestock;
-    if (Boolean(penBefore) !== Boolean(penAfter)) return true;
-    if (penBefore && penAfter) {
-      if (
-        penBefore.animals.length !== penAfter.animals.length ||
-        penBefore.troughFeed !== penAfter.troughFeed
-      ) {
-        return true;
-      }
-      for (let j = 0; j < penBefore.animals.length; j += 1) {
-        const aBefore = penBefore.animals[j]!;
-        const aAfter = penAfter.animals[j]!;
-        if (
-          aBefore.id !== aAfter.id ||
-          aBefore.stage !== aAfter.stage ||
-          aBefore.lifespanCyclesRemaining !== aAfter.lifespanCyclesRemaining
-        ) {
-          return true;
-        }
-      }
     }
   }
 
@@ -666,6 +650,33 @@ export function parseTownActionRequest(raw: unknown): TownActionRequest {
         bedIndex: assertCoordInt(raw.bedIndex, 'bedIndex'),
         seedId: assertSeedItemId(raw.seedId, 'seedId'),
       };
+    case 'PLANT_ALL_FARM_BEDS':
+      return {
+        ...meta,
+        type: 'PLANT_ALL_FARM_BEDS',
+        row: assertCoordInt(raw.row, 'row'),
+        col: assertCoordInt(raw.col, 'col'),
+        seedId: assertSeedItemId(raw.seedId, 'seedId'),
+      };
+    case 'HARVEST_ALL_FARM_BEDS':
+      return {
+        ...meta,
+        type: 'HARVEST_ALL_FARM_BEDS',
+        row: assertCoordInt(raw.row, 'row'),
+        col: assertCoordInt(raw.col, 'col'),
+      };
+    case 'SET_FARM_AUTO_REPLANT': {
+      if (typeof raw.enabled !== 'boolean') {
+        throw new HttpError(400, 'INVALID_ACTION', 'Field "enabled" must be a boolean.');
+      }
+      return {
+        ...meta,
+        type: 'SET_FARM_AUTO_REPLANT',
+        row: assertCoordInt(raw.row, 'row'),
+        col: assertCoordInt(raw.col, 'col'),
+        enabled: raw.enabled,
+      };
+    }
     case 'UPROOT_FARM_BED':
       return {
         ...meta,
@@ -688,43 +699,23 @@ export function parseTownActionRequest(raw: unknown): TownActionRequest {
         seedId: assertSeedItemId(raw.seedId, 'seedId'),
         quantity: assertPositiveInt(raw.quantity, 'quantity'),
       };
-    case 'BUY_LIVESTOCK':
+    case 'SET_WORKSHOP_STANDING_ORDER': {
+      if (raw.recipeId !== null && !isValidWorkshopRecipeId(raw.recipeId)) {
+        throw new HttpError(400, 'INVALID_ACTION', 'Invalid workshop recipeId.');
+      }
       return {
         ...meta,
-        type: 'BUY_LIVESTOCK',
+        type: 'SET_WORKSHOP_STANDING_ORDER',
         row: assertCoordInt(raw.row, 'row'),
         col: assertCoordInt(raw.col, 'col'),
+        recipeId: raw.recipeId === null ? null : (raw.recipeId as WorkshopRecipeId),
       };
-    case 'SELL_LIVESTOCK':
+    }
+    case 'CLAIM_CHARTER_ORDER':
       return {
         ...meta,
-        type: 'SELL_LIVESTOCK',
-        row: assertCoordInt(raw.row, 'row'),
-        col: assertCoordInt(raw.col, 'col'),
-        animalId: assertNonEmptyString(raw.animalId, 'animalId'),
-      };
-    case 'REFILL_TROUGH':
-      return {
-        ...meta,
-        type: 'REFILL_TROUGH',
-        row: assertCoordInt(raw.row, 'row'),
-        col: assertCoordInt(raw.col, 'col'),
-        quantity: assertPositiveInt(raw.quantity, 'quantity'),
-      };
-    case 'BREED_LIVESTOCK':
-      return {
-        ...meta,
-        type: 'BREED_LIVESTOCK',
-        row: assertCoordInt(raw.row, 'row'),
-        col: assertCoordInt(raw.col, 'col'),
-      };
-    case 'HARVEST_ANIMAL':
-      return {
-        ...meta,
-        type: 'HARVEST_ANIMAL',
-        row: assertCoordInt(raw.row, 'row'),
-        col: assertCoordInt(raw.col, 'col'),
-        animalId: assertNonEmptyString(raw.animalId, 'animalId'),
+        type: 'CLAIM_CHARTER_ORDER',
+        orderId: assertNonEmptyString(raw.orderId, 'orderId'),
       };
     case 'QUEUE_WORKSHOP': {
       if (!isValidWorkshopRecipeId(raw.recipeId)) {
@@ -975,7 +966,6 @@ const DEV_FILL_PACK_GRANT = {
     STONE: 400,
     WHEAT: 60,
     FLOUR: 30,
-    ANIMAL_FEED: 40,
     BREAD: 10,
     MILLED_LUMBER: 100,
     CUT_STONE: 100,
@@ -1047,22 +1037,22 @@ function applyCoreTownAction(
       return demolishBuilding(state, action.row, action.col);
     case 'PLANT_FARM_BED':
       return plantFarmBed(state, action.row, action.col, action.bedIndex, action.seedId);
+    case 'PLANT_ALL_FARM_BEDS':
+      return plantAllFarmBeds(state, action.row, action.col, action.seedId);
+    case 'HARVEST_ALL_FARM_BEDS':
+      return harvestAllFarmBeds(state, action.row, action.col);
+    case 'SET_FARM_AUTO_REPLANT':
+      return setFarmAutoReplant(state, action.row, action.col, action.enabled);
     case 'UPROOT_FARM_BED':
       return uprootFarmBed(state, action.row, action.col, action.bedIndex);
     case 'COMPOST_ITEM':
       return compostInventoryItem(state, action.itemId, action.quantity);
     case 'DISCARD_SEED':
       return discardSeedItem(state, action.seedId, action.quantity);
-    case 'BUY_LIVESTOCK':
-      return buyLivestockAnimal(state, action.row, action.col);
-    case 'SELL_LIVESTOCK':
-      return sellLivestockAnimal(state, action.row, action.col, action.animalId);
-    case 'REFILL_TROUGH':
-      return refillLivestockTrough(state, action.row, action.col, action.quantity);
-    case 'BREED_LIVESTOCK':
-      return breedLivestockAnimal(state, action.row, action.col);
-    case 'HARVEST_ANIMAL':
-      return harvestReadyAnimal(state, action.row, action.col, action.animalId);
+    case 'SET_WORKSHOP_STANDING_ORDER':
+      return setWorkshopStandingOrder(state, action.row, action.col, action.recipeId);
+    case 'CLAIM_CHARTER_ORDER':
+      return executeCharterOrder(state, action.orderId);
     case 'QUEUE_WORKSHOP':
       return queueWorkshopRecipe(state, action.row, action.col, action.recipeId);
     case 'CANCEL_WORKSHOP':

@@ -45,9 +45,9 @@ import {
   isTwoByOnePathType,
   isTwoByTwoPathType,
   isWorkshopBuildingType,
+  livestockPenVisualScaleForLevel,
   pathFootprintHeight,
   pathFootprintWidth,
-  penMaxTroughFeedForLevel,
   snapRoadCoord,
   type BuildingType,
   type GridCoord,
@@ -1443,7 +1443,6 @@ function resourceSparkleHex(resource?: StorableItemId | SeedItemId): number {
     case 'CORN':
     case 'SEED_WHEAT':
     case 'FLOUR':
-    case 'ANIMAL_FEED':
       return 0xf6cf4f;
     case 'WOOL':
     case 'WOVEN_CLOTH':
@@ -2980,10 +2979,7 @@ export class TownRenderer {
       if (!b || !isBuildingOperational(b)) continue;
       needed.push(buildingModelIdFor(b.type, b.level));
       if (b.livestock) {
-        for (let j = 0; j < b.livestock.animals.length; j += 1) {
-          const a = b.livestock.animals[j]!;
-          needed.push(livestockModelIdFor(a.species, a.stage === 'BABY'));
-        }
+        needed.push(livestockModelIdFor(b.livestock.species, false));
       }
     }
     if (needed.length > 0) {
@@ -4045,6 +4041,12 @@ export class TownRenderer {
             mesh.renderOrder = 2;
           }
         });
+      }
+      if (isLivestockBuildingType(b.type)) {
+        const visScale = livestockPenVisualScaleForLevel(b.level);
+        if (Math.abs(visScale - 1) > 1e-4) {
+          built.group.scale.setScalar(visScale);
+        }
       }
       buildingGroup.add(built.group);
       const adjApronKind = buildingContextualApronKind(state, b);
@@ -7282,6 +7284,12 @@ export class TownRenderer {
       } else {
         const built = this.v2Kit.buildBuildingVisual(preview.type, previewLevel, this.assets);
         ghostGroup = built.group;
+        if (isLivestockBuildingType(preview.type)) {
+          const visScale = livestockPenVisualScaleForLevel(previewLevel);
+          if (Math.abs(visScale - 1) > 1e-4) {
+            ghostGroup.scale.setScalar(visScale);
+          }
+        }
       }
       const clonedMats = this.cloneGhostMaterials(ghostGroup);
       this.overlayGroup.add(ghostGroup);
@@ -9142,12 +9150,9 @@ export class TownRenderer {
           applyFarmBarrelWaterFill(entry.barrelWaterFill, b.waterCurrent, b.level);
         }
 
-        // Dynamic Livestock Pen Feed Trough (`Trough_Feed_1..3`)
-        if (isLivestockBuildingType(b.type) && b.livestock) {
-          const maxFeed = Math.max(1, penMaxTroughFeedForLevel(b.level));
-          const feedRatio = b.livestock.troughFeed / maxFeed;
-          const troughStage =
-            b.livestock.troughFeed <= 0 ? 0 : feedRatio < 0.35 ? 1 : feedRatio < 0.72 ? 2 : 3;
+        // Breeding-free pasture pens keep troughs gently stocked for cozy visual charm
+        if (isLivestockBuildingType(b.type)) {
+          const troughStage = 2;
           for (let ti = 0; ti < entry.troughNodes.length; ti += 1) {
             const node = entry.troughNodes[ti];
             if (!node) continue;

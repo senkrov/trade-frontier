@@ -40,11 +40,7 @@ function bagTradePoints(bag: ItemBag): number {
 }
 
 describe('v1.0 Gold-Free Homestead Economy — Mathematical Balance & Exploit Invariants', () => {
-  it('verifies every workshop recipe has healthy 1.40x..2.00x value-add in pure Barter Trade Points and 2 Wheat -> 3 Animal Feed', () => {
-    expect(WORKSHOP_RECIPES.MILL_FEED_CARROT.inputs).toEqual({ WHEAT: 2 });
-    expect(WORKSHOP_RECIPES.MILL_FEED_CARROT.outputItem).toBe('ANIMAL_FEED');
-    expect(WORKSHOP_RECIPES.MILL_FEED_CARROT.baseOutputQty).toBe(3);
-
+  it('verifies every workshop recipe has healthy 1.40x..2.00x value-add in pure Barter Trade Points', () => {
     for (const id of ALL_WORKSHOP_RECIPE_IDS) {
       const recipe = WORKSHOP_RECIPES[id];
       const outDef = ITEM_DEFINITIONS[recipe.outputItem];
@@ -78,35 +74,16 @@ describe('v1.0 Gold-Free Homestead Economy — Mathematical Balance & Exploit In
     }
   });
 
-  it('verifies all 4 livestock species use zero-Gold material acquisition, zero acquire->rehome exploit, and positive bred lifecycle Trade Points', () => {
-    const feedTp = ITEM_DEFINITIONS.ANIMAL_FEED.tradePoints;
+  it('verifies all 4 breeding-free livestock species produce positive ongoing primary & periodic meat yields', () => {
     for (const sp of ALL_LIVESTOCK_SPECIES) {
       const spec = LIVESTOCK_SPECS[sp];
       expect('buyGold' in spec).toBe(false);
       expect('sellAdultGold' in spec).toBe(false);
-
-      const acquireTp = bagTradePoints(spec.acquireCost);
-      const rehomeTp = bagTradePoints(spec.rehomeReturn);
-      expect(acquireTp, `${sp} acquireCost must be positive`).toBeGreaterThan(0);
-      expect(rehomeTp, `${sp} rehomeReturn must be positive`).toBeGreaterThan(0);
-      expect(rehomeTp, `${sp} zero acquire->rehome exploit`).toBeLessThan(acquireTp);
-
-      if (spec.lifespanCycles !== null) {
-        const ongoingGrossTp =
-          spec.ongoingYieldItem && spec.ongoingYieldQty > 0
-            ? spec.lifespanCycles *
-              spec.ongoingYieldQty *
-              ITEM_DEFINITIONS[spec.ongoingYieldItem].tradePoints
-            : 0;
-        const meatGrossTp =
-          spec.meatYieldItem && spec.meatYieldQty > 0
-            ? spec.meatYieldQty * ITEM_DEFINITIONS[spec.meatYieldItem].tradePoints
-            : 0;
-        const totalFeedTp =
-          (spec.breedFeedCost + spec.lifespanCycles * spec.feedPerCycle) * feedTp;
-        expect(ongoingGrossTp + meatGrossTp, `${sp} bred lifecycle gross TP`).toBeGreaterThan(
-          totalFeedTp,
-        );
+      expect(ITEM_DEFINITIONS[spec.primaryYieldItem].tradePoints).toBeGreaterThan(0);
+      expect(spec.primaryYieldPerMemberBase).toBeGreaterThan(0);
+      if (spec.secondaryYieldItem) {
+        expect(ITEM_DEFINITIONS[spec.secondaryYieldItem].tradePoints).toBeGreaterThan(0);
+        expect(spec.secondaryEveryCycles).toBeGreaterThan(0);
       }
     }
   });

@@ -2359,8 +2359,6 @@ export class GameHud {
       const wheatCap = describeCoreMaterialCapacity(state.inventory, caps, 'WHEAT');
       const pct = Math.min(100, Math.round(wheatCap.fillRatio * 100));
       const flourQty = getItemCount(state.inventory, 'FLOUR');
-      const feedQty = getItemCount(state.inventory, 'ANIMAL_FEED');
-      const feedUnlocked = isItemUnlockedForTownHall('ANIMAL_FEED', thLv);
       const otherCrops = ALL_CROP_IDS.filter(
         (cid) => cid !== 'WHEAT' && getItemCount(state.inventory, cid) > 0,
       );
@@ -2389,10 +2387,7 @@ export class GameHud {
         ? `<button type="button" class="insp-btn insp-btn-primary pop-inv-btn" data-pop-open="cart">${icon('cart')}Visit Seed Wagon</button>`
         : '';
 
-      const millLine =
-        feedUnlocked || feedQty > 0
-          ? `Bag Flour: <strong>${fmtNum(flourQty)}</strong> · Feed: <strong>${fmtNum(feedQty)}</strong>`
-          : `Bag Flour: <strong>${fmtNum(flourQty)}</strong>`;
+      const millLine = `Bag Flour: <strong>${fmtNum(flourQty)}</strong>`;
 
       const describeMaterialCapSources = (
         totalCap: number,
@@ -2653,7 +2648,20 @@ export class GameHud {
     this.inventoryBtn.title = `Inventory (${usedSlots}/${capSlots} Slots)`;
     this.inventoryBtn.setAttribute('aria-label', `Inventory (${usedSlots}/${capSlots} Slots)`);
 
-    // Seed Wagon daytime status (3 offers/page across 3 daily pages; departs early if all 3 pages skipped/sold out)
+    // Seed Wagon daytime status + Frontier Caravan Charter ready indicator
+    const readyCharters = state.charterBoard
+      ? state.charterBoard.orders.filter(
+          (o) =>
+            !o.claimed &&
+            Object.entries(o.cost).every(
+              ([k, v]) => getItemCount(state.inventory, k as StorableItemId) >= (v ?? 0),
+            ),
+        ).length
+      : 0;
+    const charterSuffix =
+      readyCharters > 0
+        ? ` · ${readyCharters} Charter Order${readyCharters === 1 ? '' : 's'} ready!`
+        : '';
     const merchant = state.travelingMerchant;
     if (merchant) {
       const unclaimed = merchant.offers.filter((o) => !o.claimed).length;
@@ -2661,19 +2669,22 @@ export class GameHud {
       const remRounded = remSec > 0 ? Math.max(1, Math.round(remSec)) : 0;
       const pageNum = Math.min(MAX_MERCHANT_BATCHES_PER_DAY, merchant.batchSerial + 1);
       this.cartBtn.classList.add('is-present');
+      this.cartBtn.classList.toggle('has-charter-ready', readyCharters > 0);
       this.cartBtn.classList.remove('is-away', 'is-daily-done');
       if (unclaimed > 0) {
-        this.cartBtn.title = `Seed Wagon (Page ${pageNum}/${MAX_MERCHANT_BATCHES_PER_DAY} · ${unclaimed} seed bundle${unclaimed === 1 ? '' : 's'} left · departs in ${formatCountdownSeconds(remRounded)})`;
+        this.cartBtn.title = `Seed Wagon (Page ${pageNum}/${MAX_MERCHANT_BATCHES_PER_DAY} · ${unclaimed} seed bundle${unclaimed === 1 ? '' : 's'} left · departs in ${formatCountdownSeconds(remRounded)})${charterSuffix}`;
       } else {
-        this.cartBtn.title = `Seed Wagon (departs in ${formatCountdownSeconds(remRounded)})`;
+        this.cartBtn.title = `Seed Wagon (departs in ${formatCountdownSeconds(remRounded)})${charterSuffix}`;
       }
     } else {
-      this.cartBtn.classList.remove('is-present', 'is-daily-done');
-      this.cartBtn.classList.add('is-away');
+      this.cartBtn.classList.toggle('is-present', readyCharters > 0);
+      this.cartBtn.classList.toggle('has-charter-ready', readyCharters > 0);
+      this.cartBtn.classList.toggle('is-away', readyCharters === 0);
+      this.cartBtn.classList.remove('is-daily-done');
       const isDaytime = normalizeCycleSeconds(state.worldClockSeconds) < DAY_DURATION_SECONDS;
       this.cartBtn.title = isDaytime
-        ? 'Seed Wagon — all pages finished for today (returns at Dawn)'
-        : 'Seed Wagon returns at Dawn';
+        ? `Seed Wagon — all pages finished for today (returns at Dawn)${charterSuffix}`
+        : `Seed Wagon returns at Dawn${charterSuffix}`;
     }
 
     if (this.activePopoverRes !== null) {

@@ -21,6 +21,8 @@ export interface FarmBedState {
   readonly seedId: SeedItemId | null;
   readonly elapsedSeconds: number;
   readonly totalSeconds: number;
+  /** Most recently planted crop seed in this bed (used by Farm Plot Auto-Replant). */
+  readonly lastSeedId?: SeedItemId | null;
 }
 
 export const MAX_FARM_PLOT_BEDS = 11;

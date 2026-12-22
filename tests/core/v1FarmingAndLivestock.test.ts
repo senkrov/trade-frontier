@@ -1,16 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
-  LIVESTOCK_SPECS,
   SECOND_WORKER_UNLOCK_LEVEL,
   applyDevFinishTimers,
   applyDevGrant,
   applyElapsedTrueTime,
   assignWorkers,
-  breedLivestockAnimal,
   buildingFootprintWidth,
   buildingMaxWorkers,
   buildingProductionSpeedMultiplier,
-  buyLivestockAnimal,
   calculateFoodDrainPerHour,
   calculateProductionRatesPerHour,
   collectBuildingItem,
@@ -23,12 +20,9 @@ import {
   generateInitialTownState,
   getItemCount,
   getSeedCount,
-  harvestReadyAnimal,
   maxWorkersForBuildingLevel,
   plantFarmBed,
-  refillLivestockTrough,
   rimOutputPerCycleForLevel,
-  sellLivestockAnimal,
   serializeTownState,
   setTownHallLevelDev,
   shortUpgradeBenefitLabel,
@@ -48,7 +42,7 @@ function fastTown(): TownState {
       WOOD: 12_000,
       STONE: 12_000,
       WHEAT: 500,
-      ANIMAL_FEED: 200,
+      FLOUR: 200,
       MILLED_LUMBER: 2_000,
       CUT_STONE: 1_500,
       WOOL: 500,
@@ -157,94 +151,29 @@ describe('v1.0 Expanding Multi-Bed Farm Plots & Zero-Gold 4-Species Livestock Li
     const placed = confirmBuildPlacement(state, 'CHICKEN_COOP', 42, 30, false);
     expect(placed.ok, placed.ok ? '' : placed.message).toBe(true);
     state = placed.ok ? placed.newState : state;
-    let coop = state.tiles.find((t) => t.building?.type === 'CHICKEN_COOP')!;
-    expect(coop.building!.livestock!.animals.length).toBe(0);
 
     const finishedReal = applyElapsedTrueTime(state, state.lastTrueTimestampMillis + 65_000, {
       simulateVirtualHaulers: false,
     });
     expect(finishedReal.ok).toBe(true);
     state = finishedReal.ok ? finishedReal.newState : state;
-    coop = state.tiles.find((t) => t.building?.type === 'CHICKEN_COOP')!;
+    let coop = state.tiles.find((t) => t.building?.type === 'CHICKEN_COOP')!;
     expect(coop.building!.isUnderConstruction).toBe(false);
-    expect(coop.building!.livestock!.animals.length).toBe(2);
-    expect(coop.building!.livestock!.animals.every((a) => a.stage === 'ADULT')).toBe(true);
+    expect(coop.building!.livestock!.species).toBe('CHICKEN');
+    expect(coop.building!.livestock!.yieldCycleCounter).toBe(0);
 
     state = (assignWorkers(state, coop.row, coop.col, 1) as { ok: true; newState: TownState }).newState;
-
-    state = (refillLivestockTrough(state, coop.row, coop.col, 12) as { ok: true; newState: TownState }).newState;
-    const bred = breedLivestockAnimal(state, coop.row, coop.col);
-    expect(bred.ok, bred.ok ? '' : bred.message).toBe(true);
-    state = bred.ok ? bred.newState : state;
-
-    coop = state.tiles.find((t) => t.building?.type === 'CHICKEN_COOP')!;
-    expect(coop.building!.livestock!.animals.length).toBe(3);
-    expect(coop.building!.livestock!.animals[2]!.stage).toBe('BABY');
-
-    for (let h = 0; h < 4; h += 1) {
-      state = (applyDevGrant(state, { pantryRations: 200, items: { ANIMAL_FEED: 40 } }) as { ok: true; newState: TownState }).newState;
-      const ref = refillLivestockTrough(state, coop.row, coop.col, 12);
-      if (ref.ok) state = ref.newState;
-      const tick = applyElapsedTrueTime(state, state.lastTrueTimestampMillis + 3_600_000, {
-        simulateVirtualHaulers: false,
-      });
-      expect(tick.ok).toBe(true);
-      state = tick.ok ? tick.newState : state;
-    }
+    state = (applyDevGrant(state, { pantryRations: 200 }) as { ok: true; newState: TownState }).newState;
+    const tick = applyElapsedTrueTime(state, state.lastTrueTimestampMillis + 45 * 60_000, {
+      simulateVirtualHaulers: false,
+    });
+    expect(tick.ok).toBe(true);
+    state = tick.ok ? tick.newState : state;
 
     coop = state.tiles.find((t) => t.building?.type === 'CHICKEN_COOP')!;
-    expect(getItemCount(coop.building!.storedItems, 'EGG')).toBeGreaterThan(20);
-    expect(getItemCount(coop.building!.storedItems, 'CHICKEN_MEAT')).toBeGreaterThanOrEqual(1);
-    expect(coop.building!.livestock!.animals.length).toBe(2);
-
-    const readyOne = coop.building!.livestock!.animals.find(
-      (a) => a.stage === 'READY_FOR_HARVEST',
-    );
-    expect(readyOne).toBeDefined();
-    const manualHarvest = harvestReadyAnimal(state, coop.row, coop.col, readyOne!.id);
-    expect(manualHarvest.ok).toBe(true);
-    state = manualHarvest.ok ? manualHarvest.newState : state;
-
-    const spec = LIVESTOCK_SPECS.CHICKEN;
-    expect(LIVESTOCK_SPECS.PIG.breedFeedCost).toBe(4);
-    expect(LIVESTOCK_SPECS.PIG.meatYieldQty).toBe(6);
-    const brokeAcq = buyLivestockAnimal({ ...state, inventory: {} }, coop.row, coop.col);
-    expect(brokeAcq.ok).toBe(false);
-    if (!brokeAcq.ok) expect(brokeAcq.code).toBe('INSUFFICIENT_RESOURCES');
-
-    state = { ...state, inventory: { WOOD: 100, WHEAT: 100, ANIMAL_FEED: 50 } };
-    const feedBefore = getItemCount(state.inventory, 'ANIMAL_FEED');
-    const wheatBefore = getItemCount(state.inventory, 'WHEAT');
-    const woodBefore = getItemCount(state.inventory, 'WOOD');
-    const acq = buyLivestockAnimal(state, coop.row, coop.col);
-    expect(acq.ok, acq.ok ? '' : acq.message).toBe(true);
-    state = acq.ok ? acq.newState : state;
-    expect(getItemCount(state.inventory, 'ANIMAL_FEED')).toBe(
-      feedBefore - (spec.acquireCost.ANIMAL_FEED ?? 0),
-    );
-    expect(getItemCount(state.inventory, 'WHEAT')).toBe(
-      wheatBefore - (spec.acquireCost.WHEAT ?? 0),
-    );
-    expect(getItemCount(state.inventory, 'WOOD')).toBe(
-      woodBefore - (spec.acquireCost.WOOD ?? 0),
-    );
-
-    // Rehoming a spare adult returns `rehomeReturn` materials cleanly (zero Gold, zero XP)!
-    coop = state.tiles.find((t) => t.building?.type === 'CHICKEN_COOP')!;
-    const rehomeId = coop.building!.livestock!.animals[0]!.id;
-    const feedBeforeRehome = getItemCount(state.inventory, 'ANIMAL_FEED');
-    const wheatBeforeRehome = getItemCount(state.inventory, 'WHEAT');
-    const rehomed = sellLivestockAnimal(state, coop.row, coop.col, rehomeId);
-    expect(rehomed.ok).toBe(true);
-    if (rehomed.ok) {
-      expect('xpGained' in rehomed).toBe(false);
-      expect(getItemCount(rehomed.newState.inventory, 'ANIMAL_FEED')).toBe(
-        feedBeforeRehome + (spec.rehomeReturn.ANIMAL_FEED ?? 0),
-      );
-      expect(getItemCount(rehomed.newState.inventory, 'WHEAT')).toBe(
-        wheatBeforeRehome + (spec.rehomeReturn.WHEAT ?? 0),
-      );
-    }
+    expect(getItemCount(coop.building!.storedItems, 'EGG')).toBe(12);
+    expect(getItemCount(coop.building!.storedItems, 'CHICKEN_MEAT')).toBe(2);
+    expect(coop.building!.livestock!.yieldCycleCounter).toBe(3);
   });
 
   it('unlocks a 2nd employee slot at Lv.5 on Farm Plots, Logging Camps, and Stone Quarries for +50% speed with persistence, non-stalling arrival, and clean excess reconciliation', () => {

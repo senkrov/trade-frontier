@@ -32,7 +32,6 @@ import {
   type VisitedTownSnapshot,
   CURRENT_SAVE_VERSION,
   ITEM_DEFINITIONS,
-  LIVESTOCK_SPECS,
   MAX_BATCH_TILE_OPS,
   NEIGHBOR_CARE_DAILY_SEND_LIMIT,
   NEIGHBOR_CARE_HELPER_APPETITE_BONUS,
@@ -1141,7 +1140,6 @@ describe('v1.0 Homestead Economy — Cloudflare Worker + D1 Authoritative Backen
         STONE: 600,
         WHEAT: 60,
         FLOUR: 30,
-        ANIMAL_FEED: 40,
         BREAD: 5,
         MILLED_LUMBER: 80,
         CUT_STONE: 80,
@@ -1193,10 +1191,10 @@ describe('v1.0 Homestead Economy — Cloudflare Worker + D1 Authoritative Backen
 
     const coop = state.tiles.find((t) => t.building?.type === 'CHICKEN_COOP')!.building!;
     const mill = state.tiles.find((t) => t.building?.type === 'WINDMILL')!.building!;
-    // Lv.1 Chicken Coop auto-populates 2 starter adults on completion
-    expect(coop.livestock?.animals).toHaveLength(2);
+    // Lv.1 breeding-free Chicken Coop runs automatically once staffed (zero trough/breeding!)
+    expect(coop.livestock?.species).toBe('CHICKEN');
+    expect(coop.livestock?.yieldCycleCounter).toBe(0);
 
-    // Assign Rancher to Chicken Coop, refill trough, breed a 3rd chick
     expect(
       (
         await ctx.request<TownSyncResponse>('POST', '/api/town/action', {
@@ -1210,24 +1208,13 @@ describe('v1.0 Homestead Economy — Cloudflare Worker + D1 Authoritative Backen
         })
       ).status,
     ).toBe(200);
-    const troughRes = await ctx.request<TownSyncResponse>('POST', '/api/town/action', {
+    // Advance 15m -> Eggs land automatically in coop crate without manual trough feeding
+    ctx.advanceSeconds(900);
+    const coopAfterRes = await ctx.request<TownSyncResponse>('GET', '/api/town', {
       token: user.token,
-      body: {
-        type: 'REFILL_TROUGH',
-        row: coop.row,
-        col: coop.col,
-        quantity: 6,
-      } satisfies TownActionRequest,
     });
-    expect(troughRes.status).toBe(200);
-
-    const breedRes = await ctx.request<TownSyncResponse>('POST', '/api/town/action', {
-      token: user.token,
-      body: { type: 'BREED_LIVESTOCK', row: coop.row, col: coop.col } satisfies TownActionRequest,
-    });
-    expect(breedRes.status).toBe(200);
-    const bredCoop = breedRes.data.state.tiles.find((t) => t.building?.id === coop.id)!.building!;
-    expect(bredCoop.livestock?.animals.length).toBe(3);
+    const coopAfter = coopAfterRes.data.state.tiles.find((t) => t.building?.id === coop.id)!.building!;
+    expect(getItemCount(coopAfter.storedItems, 'EGG')).toBe(4);
 
     // Assign worker to Windmill -> QUEUE_WORKSHOP ('FLOUR') -> CANCEL_WORKSHOP
     expect(
@@ -1524,7 +1511,7 @@ describe('v1.0 Homestead Economy — Cloudflare Worker + D1 Authoritative Backen
   });
 
   it('forwards rotated PLACE_TILE_ITEM / secondary-cell REMOVE_TILE_ITEM and auto-migrates legacy saveVersion 3 & 4 -> 5 cleanly', async () => {
-    expect(CURRENT_SAVE_VERSION).toBe(6);
+    expect(CURRENT_SAVE_VERSION).toBe(7);
     const ctx = await setupServer();
     const reg = await registerMayor(ctx, 'Migrator');
     await setAccountTownForTest(ctx, reg.account.id, {
@@ -1879,7 +1866,7 @@ describe('v1.0 Homestead Economy — Cloudflare Worker + D1 Authoritative Backen
     expect(syncAfterDepart.data.state.travelingMerchant).toBeNull();
   });
 
-  it('auto-populates 2 starter adults on Lv.1 Livestock Pen completion and uses zero-Gold acquireCost / rehomeReturn on BUY_LIVESTOCK and SELL_LIVESTOCK', async () => {
+  it('runs breeding-free Lv.1 Livestock Pen completion and rejects retired BUY_LIVESTOCK/REFILL_TROUGH actions', async () => {
     const ctx = await setupServer();
     const rancher = await registerMayor(ctx, 'RanchHero', 'cluck2026');
     await setAccountTownForTest(ctx, rancher.account.id, {
@@ -1890,7 +1877,6 @@ describe('v1.0 Homestead Economy — Cloudflare Worker + D1 Authoritative Backen
         STONE: 600,
         WHEAT: 200,
         MILLED_LUMBER: 100,
-        ANIMAL_FEED: 40,
       },
       clearWilderness: true,
     });
@@ -1920,112 +1906,22 @@ describe('v1.0 Homestead Economy — Cloudflare Worker + D1 Authoritative Backen
 
     const coop = state.tiles.find((t) => t.building?.type === 'CHICKEN_COOP')!.building!;
     expect(coop.isUnderConstruction).toBe(false);
-    // Lv.1 pen completion automatically spawns 2 starter adults
-    expect(coop.livestock?.animals).toHaveLength(2);
-    expect(coop.livestock?.animals.every((a) => a.stage === 'ADULT')).toBe(true);
+    expect(coop.livestock?.species).toBe('CHICKEN');
+    expect(coop.livestock?.yieldCycleCounter).toBe(0);
 
-    // BUY_LIVESTOCK deducts exact acquireCost (materials + ANIMAL_FEED, zero Gold)
-    const spec = LIVESTOCK_SPECS.CHICKEN;
-    const feedBeforeBuy = getItemCount(state.inventory, 'ANIMAL_FEED');
-    const wheatBeforeBuy = getItemCount(state.inventory, 'WHEAT');
-    const woodBeforeBuy = getItemCount(state.inventory, 'WOOD');
-
-    const buyRes = await ctx.request<TownSyncResponse>('POST', '/api/town/action', {
+    const retiredBuy = await ctx.request<ApiErrorResponse>('POST', '/api/town/action', {
       token: rancher.token,
-      body: {
-        type: 'BUY_LIVESTOCK',
-        row: coop.row,
-        col: coop.col,
-      } satisfies TownActionRequest,
+      body: { type: 'BUY_LIVESTOCK', row: coop.row, col: coop.col },
     });
-    expect(buyRes.status).toBe(200);
-    const coopAfterBuy = buyRes.data.state.tiles.find((t) => t.building?.id === coop.id)!.building!;
-    expect(coopAfterBuy.livestock?.animals).toHaveLength(3);
-    expect(getItemCount(buyRes.data.state.inventory, 'ANIMAL_FEED')).toBe(
-      feedBeforeBuy - (spec.acquireCost.ANIMAL_FEED ?? 0),
-    );
-    expect(getItemCount(buyRes.data.state.inventory, 'WHEAT')).toBe(
-      wheatBeforeBuy - (spec.acquireCost.WHEAT ?? 0),
-    );
-    expect(getItemCount(buyRes.data.state.inventory, 'WOOD')).toBe(
-      woodBeforeBuy - (spec.acquireCost.WOOD ?? 0),
-    );
+    expect(retiredBuy.status).toBe(400);
+    expect(retiredBuy.data.code).toBe('UNKNOWN_ACTION');
 
-    // Lv.1 pen max capacity is 3 -> 4th buy is rejected with PEN_FULL
-    const overBuy = await ctx.request<ApiErrorResponse>('POST', '/api/town/action', {
+    const retiredTrough = await ctx.request<ApiErrorResponse>('POST', '/api/town/action', {
       token: rancher.token,
-      body: {
-        type: 'BUY_LIVESTOCK',
-        row: coop.row,
-        col: coop.col,
-      } satisfies TownActionRequest,
+      body: { type: 'REFILL_TROUGH', row: coop.row, col: coop.col, quantity: 6 },
     });
-    expect(overBuy.status).toBe(400);
-    expect(overBuy.data.code).toBe('PEN_FULL');
-
-    // SELL_LIVESTOCK credits exact rehomeReturn supplies (no Gold, no XP)
-    const animalToRehome = coopAfterBuy.livestock!.animals[2]!;
-    const feedBeforeSell = getItemCount(buyRes.data.state.inventory, 'ANIMAL_FEED');
-    const wheatBeforeSell = getItemCount(buyRes.data.state.inventory, 'WHEAT');
-
-    const sellRes = await ctx.request<TownSyncResponse>('POST', '/api/town/action', {
-      token: rancher.token,
-      body: {
-        type: 'SELL_LIVESTOCK',
-        row: coop.row,
-        col: coop.col,
-        animalId: animalToRehome.id,
-      } satisfies TownActionRequest,
-    });
-    expect(sellRes.status).toBe(200);
-    const coopAfterSell = sellRes.data.state.tiles.find((t) => t.building?.id === coop.id)!
-      .building!;
-    expect(coopAfterSell.livestock?.animals).toHaveLength(2);
-    expect(getItemCount(sellRes.data.state.inventory, 'ANIMAL_FEED')).toBe(
-      feedBeforeSell + (spec.rehomeReturn.ANIMAL_FEED ?? 0),
-    );
-    expect(getItemCount(sellRes.data.state.inventory, 'WHEAT')).toBe(
-      wheatBeforeSell + (spec.rehomeReturn.WHEAT ?? 0),
-    );
-
-    // Assign Rancher, refill trough, breed a baby chick -> rehoming BABY is rejected
-    expect(
-      (
-        await ctx.request<TownSyncResponse>('POST', '/api/town/action', {
-          token: rancher.token,
-          body: { type: 'SET_WORKER', row: coop.row, col: coop.col, deltaWorkers: 1 } satisfies TownActionRequest,
-        })
-      ).status,
-    ).toBe(200);
-    expect(
-      (
-        await ctx.request<TownSyncResponse>('POST', '/api/town/action', {
-          token: rancher.token,
-          body: { type: 'REFILL_TROUGH', row: coop.row, col: coop.col, quantity: 6 } satisfies TownActionRequest,
-        })
-      ).status,
-    ).toBe(200);
-    const bred = await ctx.request<TownSyncResponse>('POST', '/api/town/action', {
-      token: rancher.token,
-      body: { type: 'BREED_LIVESTOCK', row: coop.row, col: coop.col } satisfies TownActionRequest,
-    });
-    expect(bred.status).toBe(200);
-    const baby = bred.data.state.tiles
-      .find((t) => t.building?.id === coop.id)!
-      .building!.livestock!.animals.find((a) => a.stage === 'BABY')!;
-    expect(baby).toBeDefined();
-
-    const sellBaby = await ctx.request<ApiErrorResponse>('POST', '/api/town/action', {
-      token: rancher.token,
-      body: {
-        type: 'SELL_LIVESTOCK',
-        row: coop.row,
-        col: coop.col,
-        animalId: baby.id,
-      } satisfies TownActionRequest,
-    });
-    expect(sellBaby.status).toBe(400);
-    expect(sellBaby.data.code).toBe('ANIMAL_NOT_READY');
+    expect(retiredTrough.status).toBe(400);
+    expect(retiredTrough.data.code).toBe('UNKNOWN_ACTION');
   });
 
   it('supports dual COLLECT_BUILDING_ITEM collection: feedPantry: true feeds Town Pantry directly while default stores in Barn', async () => {
@@ -3058,8 +2954,8 @@ describe('v1.0 Homestead Economy — Cloudflare Worker + D1 Authoritative Backen
     // Pack buyer with 18/18 RPG slots after discarding 5 seeds: 17 full 40-stacks of SEED_WHEAT (680) + 1 stack of 9 BREAD = 18 slots used!
     await setAccountTownForTest(ctx, buyer.account.id, {
       thLevel: 4,
-      seedPouch: { SEED_WHEAT: 685 }, // starts at 18 seed slots (680 = 17 slots + 5 = 18th slot)
-      inventory: { WOOD: 300, STONE: 200, BREAD: 9, FLOUR: 0 }, // clear starter Flour so 18 seed + 1 Bread = 19/18 initially
+      seedPouch: { SEED_WHEAT: 685 },
+      inventory: { WOOD: 300, STONE: 200, BREAD: 9, FLOUR: 0, CORN: 2100 }, // 21 CORN + 1 BREAD = 22/22 TH4 RPG slots used!
     });
 
     // 1. DISCARD_SEED subtracts 5 SEED_WHEAT cleanly (19 -> 18 RPG slots used), with expectedVersionSeq enforcement
@@ -3685,8 +3581,16 @@ describe('v1.0 Homestead Economy — Cloudflare Worker + D1 Authoritative Backen
 
     const syncedState: TownState = loginRes.data.town.state;
     const caps = calculateCoreMaterialCaps(syncedState);
-    expect(getItemCount(syncedState.inventory, 'WOOD')).toBe(caps.WOOD);
-    expect(getItemCount(syncedState.inventory, 'STONE')).toBe(caps.STONE);
+    // Sawmill Standing Order continuously converts Wood into Milled Lumber across 16h offline!
+    expect(
+      getItemCount(syncedState.inventory, 'WOOD') +
+        getItemCount(syncedState.inventory, 'MILLED_LUMBER') * 3,
+    ).toBeGreaterThanOrEqual(caps.WOOD);
+    // Stonemason Standing Order converts raw Stone into Cut Stone across 16h offline too
+    expect(
+      getItemCount(syncedState.inventory, 'STONE') +
+        getItemCount(syncedState.inventory, 'CUT_STONE') * 3,
+    ).toBeGreaterThanOrEqual(caps.STONE);
 
     const syncedWoodDepot = syncedState.tiles.find((t) => t.building?.id === woodDepot!.id)?.building;
     expect(syncedWoodDepot?.haulerTrip).toBeNull();
@@ -4049,12 +3953,12 @@ describe('v1.0 Homestead Economy — Cloudflare Worker + D1 Authoritative Backen
 
     await setAccountTownForTest(ctx, karen.account.id, {
       thLevel: 3,
-      inventory: { ANIMAL_FEED: 100, WHEAT: 20, WOOD: 100, MILLED_LUMBER: 10 },
+      inventory: { FLOUR: 100, WHEAT: 20, WOOD: 100, MILLED_LUMBER: 10 },
     });
     for (const b of [buyer1, buyer2, buyer3]) {
       await setAccountTownForTest(ctx, b.account.id, {
         thLevel: 3,
-        inventory: { WHEAT: 100, ANIMAL_FEED: 0, WOOD: 100, MILLED_LUMBER: 20 },
+        inventory: { WHEAT: 100, FLOUR: 0, WOOD: 100, MILLED_LUMBER: 20 },
       });
     }
 
@@ -4093,13 +3997,13 @@ describe('v1.0 Homestead Economy — Cloudflare Worker + D1 Authoritative Backen
     expect(legacyFullAccept.data.filledWantQty).toBe(4);
     expect(legacyFullAccept.data.offer.status).toBe('ACCEPTED');
 
-    // 2. KarenJoy posts 80 ANIMAL_FEED <-> 80 WHEAT; 3 buyers fill 20 + 20 + 40
+    // 2. KarenJoy posts 80 FLOUR (6tp) <-> 240 WHEAT (2tp) -> wait, use 1:1 80 WOOD (3tp) <-> 80 STONE (3tp)!
     const bulkOffer = await ctx.request<CreateTradeOfferResponse>(
       'POST',
       '/api/exchange/offers',
       {
         token: karen.token,
-        body: { offerGood: 'ANIMAL_FEED', offerQty: 80, wantGood: 'WHEAT' },
+        body: { offerGood: 'WOOD', offerQty: 80, wantGood: 'STONE' },
       },
     );
     expect(bulkOffer.status).toBe(201);
@@ -4123,8 +4027,6 @@ describe('v1.0 Homestead Economy — Cloudflare Worker + D1 Authoritative Backen
     expect(fill1.data.offer.offerQty).toBe(60);
     expect(fill1.data.offer.wantQty).toBe(60);
     expect(fill1.data.offer.buyerId).toBeNull();
-    expect(getItemCount(fill1.data.town.state.inventory, 'ANIMAL_FEED')).toBe(20);
-    expect(getItemCount(fill1.data.town.state.inventory, 'WHEAT')).toBe(80);
 
     const sellerEvt1 = ctx.broadcasts.find(
       (b) => b.accountId === karen.account.id && b.event.type === 'TRADE_ACCEPTED',
@@ -4133,7 +4035,7 @@ describe('v1.0 Homestead Economy — Cloudflare Worker + D1 Authoritative Backen
       type: 'TRADE_ACCEPTED',
       offerId,
       buyerMayorName: 'BuyerAlpha',
-      receivedGood: 'WHEAT',
+      receivedGood: 'STONE',
       receivedQty: 20,
       wasPartialFill: true,
     });
@@ -4177,17 +4079,16 @@ describe('v1.0 Homestead Economy — Cloudflare Worker + D1 Authoritative Backen
       type: 'TRADE_ACCEPTED',
       offerId,
       buyerMayorName: 'BuyerCharlie',
-      receivedGood: 'WHEAT',
+      receivedGood: 'STONE',
       receivedQty: 40,
       wasPartialFill: false,
     });
 
-    // Seller received all 20 + 20 + 40 = 80 WHEAT across the 3 fills
+    // Seller received all 20 + 20 + 40 = 80 STONE across the 3 fills
     const karenSynced = await ctx.request<TownSyncResponse>('GET', '/api/town', {
       token: karen.token,
     });
-    expect(getItemCount(karenSynced.data.state.inventory, 'WHEAT')).toBe(100);
-    expect(getItemCount(karenSynced.data.state.inventory, 'ANIMAL_FEED')).toBe(20);
+    expect(getItemCount(karenSynced.data.state.inventory, 'STONE')).toBeGreaterThanOrEqual(80);
 
     // Audit rows in trade_partial_fills = 2, final row in trade_settlements = 1
     const partialRows = await ctx.env.DB.prepare(

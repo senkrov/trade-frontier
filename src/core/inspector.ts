@@ -59,9 +59,9 @@ import {
 import {
   ALL_LIVESTOCK_SPECIES,
   LIVESTOCK_SPECS,
+  herdCountForPenLevel,
   livestockPenFootprintSizeForLevel,
-  penMaxAnimalsForLevel,
-  penMaxTroughFeedForLevel,
+  primaryYieldPerCycleForLevel,
 } from './livestock';
 import { grassSizeForLevel } from './mapGenerator';
 import {
@@ -347,17 +347,24 @@ function buildStatDeltas(
   }
 
   if (isLivestockBuildingType(type)) {
-    const a1 = penMaxAnimalsForLevel(curLv);
-    const a2 = penMaxAnimalsForLevel(nextLv);
-    if (a2 > a1) deltas.push({ label: 'Max Animals', from: `${a1}`, to: `${a2}` });
+    const species = BUILDING_DEFINITIONS[type].blueprint.livestockSpecies!;
+    const spec = LIVESTOCK_SPECS[species];
+    const h1 = herdCountForPenLevel(curLv);
+    const h2 = herdCountForPenLevel(nextLv);
+    if (h2 > h1) deltas.push({ label: 'Herd Size', from: `${h1}`, to: `${h2}` });
     const f1 = livestockPenFootprintSizeForLevel(curLv);
     const f2 = livestockPenFootprintSizeForLevel(nextLv);
     if (f2 > f1) deltas.push({ label: 'Pen Size', from: `${f1}×${f1}`, to: `${f2}×${f2}` });
-    deltas.push({
-      label: 'Trough Cap',
-      from: `${penMaxTroughFeedForLevel(curLv)} Feed`,
-      to: `${penMaxTroughFeedForLevel(nextLv)} Feed`,
-    });
+    const cyclesHr = 3600 / spec.cycleSeconds;
+    const r1 = Math.round(primaryYieldPerCycleForLevel(species, curLv) * cyclesHr);
+    const r2 = Math.round(primaryYieldPerCycleForLevel(species, nextLv) * cyclesHr);
+    if (r2 > r1) {
+      deltas.push({
+        label: `${ITEM_DEFINITIONS[spec.primaryYieldItem].displayName} / hr`,
+        from: `${r1}/h`,
+        to: `${r2}/h`,
+      });
+    }
     return deltas;
   }
 
@@ -676,25 +683,18 @@ export function shortUpgradeBenefitLabel(
   }
 
   if (isLivestockBuildingType(b.type)) {
-    const a1 = penMaxAnimalsForLevel(curLv);
-    const a2 = penMaxAnimalsForLevel(targetLv);
-    const animalDelta = a2 - a1;
+    const h1 = herdCountForPenLevel(curLv);
+    const h2 = herdCountForPenLevel(targetLv);
+    const herdDelta = h2 - h1;
     const f1 = livestockPenFootprintSizeForLevel(curLv);
     const f2 = livestockPenFootprintSizeForLevel(targetLv);
-    if (f2 > f1 && animalDelta > 0) {
-      const noun = animalDelta === 1 ? 'Animal' : 'Animals';
-      return clampShortUpgradeLabel(`${f2}×${f2} Pen · +${animalDelta} ${noun}`);
+    if (f2 > f1 && herdDelta > 0) {
+      return clampShortUpgradeLabel(`${f2}×${f2} Pen · +${herdDelta} Herd`);
     }
-    if (animalDelta > 0) {
-      return clampShortUpgradeLabel(`+${animalDelta} Animal Cap`);
+    if (herdDelta > 0) {
+      return clampShortUpgradeLabel(`+${herdDelta} Herd · +Yield`);
     }
-    const tDelta = Math.max(
-      0,
-      penMaxTroughFeedForLevel(targetLv) - penMaxTroughFeedForLevel(curLv),
-    );
-    return tDelta > 0
-      ? clampShortUpgradeLabel(`+${tDelta} Trough Feed Cap`)
-      : '+Trough Feed Cap';
+    return '+Yield / Cycle';
   }
 
   if (isRawProducerType(b.type)) {

@@ -54,9 +54,7 @@ import {
   plantFarmBed,
   queueWorkshopRecipe,
   reconcileExcessAssignedWorkers,
-  refillLivestockTrough,
   removeTileItem,
-  sellLivestockAnimal,
   setTownHallLevelDev,
   stockPantryWithItem,
   unlockedMerchantItemsForTownHall,
@@ -65,7 +63,6 @@ import {
   upgradeCostForTypeAndLevel,
   uprootFarmBed,
   type EngineActionResult,
-  type ItemBag,
   type SeedItemId,
   type StorableItemId,
   type TownState,
@@ -79,15 +76,6 @@ function okState(res: EngineActionResult): TownState {
 function failCode(res: EngineActionResult): string {
   if (res.ok) throw new Error(`Expected failure, got ok: ${res.message}`);
   return res.code;
-}
-
-function bagTp(bag: ItemBag): number {
-  let total = 0;
-  for (const [k, qty] of Object.entries(bag)) {
-    if (!qty || qty <= 0) continue;
-    total += ITEM_DEFINITIONS[k as StorableItemId].tradePoints * qty;
-  }
-  return total;
 }
 
 describe('Wave 1 Core Architecture & Balance Regression Suite (saveVersion: 5, Pure TH1–TH10)', () => {
@@ -314,14 +302,9 @@ describe('Wave 1 Core Architecture & Balance Regression Suite (saveVersion: 5, P
     expect(ITEM_DEFINITIONS.FLOUR.unlockTownHallLevel).toBe(1);
     expect(WORKSHOP_RECIPES.MILL_FLOUR.unlockTownHallLevel).toBe(1);
 
-    expect('weight' in ITEM_DEFINITIONS.ANIMAL_FEED).toBe(false);
-
-    expect(LIVESTOCK_SPECS.SHEEP.ongoingYieldQty).toBe(2);
-    const pigAcquireTp = bagTp(LIVESTOCK_SPECS.PIG.acquireCost);
-    const pigNetYieldTp =
-      LIVESTOCK_SPECS.PIG.meatYieldQty * ITEM_DEFINITIONS.PORK.tradePoints -
-      (LIVESTOCK_SPECS.PIG.lifespanCycles ?? 0) * ITEM_DEFINITIONS.ANIMAL_FEED.tradePoints;
-    expect(pigNetYieldTp).toBeGreaterThan(pigAcquireTp);
+    expect(LIVESTOCK_SPECS.SHEEP.primaryYieldPerMemberBase).toBe(2);
+    expect(LIVESTOCK_SPECS.PIG.primaryYieldItem).toBe('PORK');
+    expect(LIVESTOCK_SPECS.PIG.primaryYieldPerMemberBase).toBe(3);
 
     expect(ITEM_DEFINITIONS.CHEESE.pantryRations).toBe(25);
     const bakeryOrder = [
@@ -526,11 +509,11 @@ describe('Wave 1 Core Architecture & Balance Regression Suite (saveVersion: 5, P
 
     const fullBag: TownState = {
       ...uprooted,
-      inventory: { ANIMAL_FEED: 120 },
+      inventory: { FLOUR: 120 },
     };
-    const composted = okState(compostInventoryItem(fullBag, 'ANIMAL_FEED', 50));
-    expect(getItemCount(composted.inventory, 'ANIMAL_FEED')).toBe(70);
-    expect(failCode(compostInventoryItem(composted, 'ANIMAL_FEED', 0))).toBe('INVALID_QUANTITY');
+    const composted = okState(compostInventoryItem(fullBag, 'FLOUR', 50));
+    expect(getItemCount(composted.inventory, 'FLOUR')).toBe(70);
+    expect(failCode(compostInventoryItem(composted, 'FLOUR', 0))).toBe('INVALID_QUANTITY');
     expect(
       failCode(compostInventoryItem(composted, 'toString' as StorableItemId, 1)),
     ).toBe('NOT_FOUND');
@@ -852,51 +835,8 @@ describe('Wave 1 Core Architecture & Balance Regression Suite (saveVersion: 5, P
     };
     const flourBefore = getItemCount(stuffedWheat.inventory, 'FLOUR');
     const refunded = okState(cancelWorkshopRecipe(stuffedWheat, bak.row, bak.col, 1));
+    // Breeding-free pen state has no trough/animal arrays
     expect(getItemCount(refunded.inventory, 'FLOUR')).toBe(flourBefore + 2);
-
-    const withFullBarnCoop: TownState = {
-      ...stuffedWheat,
-      tiles: stuffedWheat.tiles.map((t) =>
-        t.row === 2 && t.col === 4
-          ? {
-              ...t,
-              building: {
-                id: 'b_coop_refund',
-                type: 'CHICKEN_COOP' as const,
-                row: 2,
-                col: 4,
-                level: 1,
-                assignedWorkers: 0,
-                customName: '',
-                productionProgress: 0,
-                storedItems: {},
-                cycleSecondsElapsed: 0,
-                microRow: 20,
-                microCol: 40,
-                rotated: false,
-                isUnderConstruction: false,
-                constructionSecondsRemaining: 0,
-                constructionSecondsTotal: 0,
-                isUpgrading: false,
-                livestock: {
-                  species: 'CHICKEN' as const,
-                  troughFeed: 0,
-                  breedCooldownRemainingSeconds: 0,
-                  nextAnimalSerial: 3,
-                  animals: [
-                    { id: 'ch_1', species: 'CHICKEN' as const, stage: 'ADULT' as const, cycleElapsedSeconds: 0, lifespanCyclesRemaining: 12 },
-                  ],
-                },
-              },
-            }
-          : t,
-      ),
-    };
-    const feedBeforeRehome = getItemCount(withFullBarnCoop.inventory, 'ANIMAL_FEED');
-    const rehomedFull = okState(sellLivestockAnimal(withFullBarnCoop, 2, 4, 'ch_1'));
-    expect(getItemCount(rehomedFull.inventory, 'ANIMAL_FEED')).toBe(
-      feedBeforeRehome + (LIVESTOCK_SPECS.CHICKEN.rehomeReturn.ANIMAL_FEED ?? 0),
-    );
 
     const woodCap = calculateCoreMaterialCaps(state).WOOD;
     const almostFullWood: TownState = {
@@ -975,29 +915,22 @@ describe('Wave 1 Core Architecture & Balance Regression Suite (saveVersion: 5, P
               constructionSecondsRemaining: 0,
               constructionSecondsTotal: 0,
               isUpgrading: false,
-              livestock: {
-                species: 'PIG' as const,
-                troughFeed: 10,
-                breedCooldownRemainingSeconds: 0,
-                nextAnimalSerial: 4,
-                animals: [
-                  { id: 'pig_1', species: 'PIG' as const, stage: 'ADULT' as const, cycleElapsedSeconds: 0, lifespanCyclesRemaining: 4 },
-                  { id: 'pig_2', species: 'PIG' as const, stage: 'ADULT' as const, cycleElapsedSeconds: 0, lifespanCyclesRemaining: 4 },
-                  { id: 'pig_3', species: 'PIG' as const, stage: 'ADULT' as const, cycleElapsedSeconds: 3550, lifespanCyclesRemaining: 1 },
-                ],
+                livestock: {
+                  species: 'PIG' as const,
+                  cycleSecondsElapsed: 1750,
+                  yieldCycleCounter: 0,
+                },
               },
-            },
-          };
-        }
-        return t;
-      }),
-    };
+            };
+          }
+          return t;
+        }),
+      };
     const afterPigTick = okState(
       applyElapsedTrueTime(pigTown, t0 + 120_000, { simulateVirtualHaulers: false }),
     );
     const pigPen = afterPigTick.tiles.find((t) => t.building?.id === 'b_pig_test')!.building!;
     expect(buildingStoredUnits(pigPen)).toBeLessThanOrEqual(buildingMaxLocalUnits(pigPen));
-    expect(pigPen.livestock!.animals.find((a) => a.id === 'pig_3')?.stage).toBe('READY_FOR_HARVEST');
 
     const malformedV3: Record<string, unknown> = {
       worldSeed: 123,
@@ -1155,9 +1088,8 @@ describe('Wave 1 Core Architecture & Balance Regression Suite (saveVersion: 5, P
     expect(sanitized!.tiles[1]!.building!.cropBeds![0]!.seedId).toBeNull();
     const sCoop = sanitized!.tiles[2]!.building!.livestock!;
     expect(sCoop.species).toBe('CHICKEN');
-    expect(sCoop.troughFeed).toBe(12);
-    expect(sCoop.animals[0]!.lifespanCyclesRemaining).toBe(LIVESTOCK_SPECS.CHICKEN.lifespanCycles);
-    expect(sCoop.nextAnimalSerial).toBeGreaterThanOrEqual(43);
+    expect(sCoop.yieldCycleCounter).toBe(0);
+    expect(sCoop.cycleSecondsElapsed).toBe(0);
     const sBak = sanitized!.tiles[3]!.building!;
     expect(sBak.craftQueue).toHaveLength(1);
     expect(sBak.craftQueue![0]!.recipeId).toBe('BAKE_BREAD');
@@ -1220,7 +1152,7 @@ describe('Wave 1 Core Architecture & Balance Regression Suite (saveVersion: 5, P
     penTown = {
       ...penTown,
       pantryRations: 500,
-      inventory: { ANIMAL_FEED: 10 },
+      inventory: {},
       tiles: penTown.tiles.map((t) =>
         t.row === 2 && t.col === 2
           ? {
@@ -1245,20 +1177,14 @@ describe('Wave 1 Core Architecture & Balance Regression Suite (saveVersion: 5, P
                 isUpgrading: false,
                 livestock: {
                   species: 'CHICKEN' as const,
-                  troughFeed: 0,
-                  breedCooldownRemainingSeconds: 0,
-                  nextAnimalSerial: 3,
-                  animals: [
-                    { id: 'chicken_1', species: 'CHICKEN' as const, stage: 'ADULT' as const, cycleElapsedSeconds: 100, lifespanCyclesRemaining: 12 },
-                    { id: 'chicken_2', species: 'CHICKEN' as const, stage: 'ADULT' as const, cycleElapsedSeconds: 800, lifespanCyclesRemaining: 12 },
-                  ],
+                  cycleSecondsElapsed: 750,
+                  yieldCycleCounter: 0,
                 },
               },
             }
           : t,
       ),
     };
-    penTown = okState(refillLivestockTrough(penTown, 2, 2, 1));
 
     const penJump = okState(
       applyElapsedTrueTime(penTown, t0 + 300_000, { simulateVirtualHaulers: false }),
@@ -1272,9 +1198,7 @@ describe('Wave 1 Core Architecture & Balance Regression Suite (saveVersion: 5, P
     const jPen = penJump.tiles.find((t) => t.building?.id === 'b_coop_fair')!.building!;
     const sPen = penStep.tiles.find((t) => t.building?.id === 'b_coop_fair')!.building!;
     expect(jPen.storedItems).toEqual(sPen.storedItems);
-    expect(jPen.livestock!.troughFeed).toBe(0);
-    expect(jPen.livestock!.animals[1]!.lifespanCyclesRemaining).toBe(11);
-    expect(jPen.livestock!.animals[0]!.lifespanCyclesRemaining).toBe(12);
-    expect(jPen.livestock!.animals).toEqual(sPen.livestock!.animals);
+    expect(jPen.livestock!.yieldCycleCounter).toBe(1);
+    expect(jPen.livestock!.yieldCycleCounter).toBe(sPen.livestock!.yieldCycleCounter);
   });
 });

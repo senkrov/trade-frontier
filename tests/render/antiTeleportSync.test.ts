@@ -193,14 +193,7 @@ describe('Agent 1B — Anti-Teleport Sync for Sheep, Wildlife & Villagers', () =
     const pastureTile0 = state.tiles.find((t) => t.building?.type === 'SHEEP_PASTURE')!;
     const pastureId = pastureTile0.building!.id;
 
-    // Lv.1 Sheep Pasture starts with 2 starter adults (cap 3); acquire 1 more to fill all 3 slots
-    const existingCount = pastureTile0.building!.livestock?.animals.length ?? 0;
-    for (let i = existingCount; i < 3; i += 1) {
-      const bought = buyLivestockAnimal(state, pastureTile0.row, pastureTile0.col);
-      expect(bought.ok).toBe(true);
-      if (bought.ok) state = bought.newState;
-    }
-
+    // Lv.1 Sheep Pasture always renders fixed adult herdCount(1) = 2 sheep
     flocks.syncTownState(state, computeMapMicroBounds(state), false);
     flocks.update(0.05, 0.05, state);
 
@@ -215,7 +208,7 @@ describe('Agent 1B — Anti-Teleport Sync for Sheep, Wildlife & Villagers', () =
       }[];
     };
 
-    expect(internal.sheep.length).toBe(3);
+    expect(internal.sheep.length).toBe(2);
     const initialRefs = [...internal.sheep];
     const initialSnapshot = initialRefs.map((s) => ({
       localX: s.localX,
@@ -234,8 +227,8 @@ describe('Agent 1B — Anti-Teleport Sync for Sheep, Wildlife & Villagers', () =
     if (moveRes.ok) state = moveRes.newState;
 
     flocks.syncTownState(state, computeMapMicroBounds(state), false);
-    expect(internal.sheep.length).toBe(3);
-    for (let i = 0; i < 3; i += 1) {
+    expect(internal.sheep.length).toBe(2);
+    for (let i = 0; i < 2; i += 1) {
       expect(internal.sheep[i]).toBe(initialRefs[i]);
       expect(internal.sheep[i]!.rig.root).toBe(initialSnapshot[i]!.root);
       expect(internal.sheep[i]!.localX).toBe(initialSnapshot[i]!.localX);
@@ -259,19 +252,15 @@ describe('Agent 1B — Anti-Teleport Sync for Sheep, Wildlife & Villagers', () =
           : t,
       ),
     };
-    const buy4 = buyLivestockAnimal(state, pastureTile.row, pastureTile.col);
-    expect(buy4.ok).toBe(true);
-    if (buy4.ok) state = buy4.newState;
-
     flocks.syncTownState(state, computeMapMicroBounds(state), false);
-    expect(internal.sheep.length).toBe(4);
-    for (let i = 0; i < 3; i += 1) {
+    expect(internal.sheep.length).toBe(3);
+    for (let i = 0; i < 2; i += 1) {
       expect(internal.sheep[i]).toBe(initialRefs[i]);
       expect(internal.sheep[i]!.localX).toBe(initialSnapshot[i]!.localX);
       expect(internal.sheep[i]!.localZ).toBe(initialSnapshot[i]!.localZ);
       expect(internal.sheep[i]!.mode).toBe(initialSnapshot[i]!.mode);
     }
-    expect(internal.sheep[3]!.slotIndex).toBe(3);
+    expect(internal.sheep[2]!.slotIndex).toBe(2);
 
     // 3. Non-instant upgrade in progress (scaffolded under construction) -> hides sheep cleanly, then restores on completion
     const upStart = upgradeBuilding(state, pastureTile.row, pastureTile.col);

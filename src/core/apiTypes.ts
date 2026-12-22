@@ -30,7 +30,7 @@ export interface ApiErrorResponse {
   readonly message: string;
 }
 
-export const TRADE_FRONTIER_VERSION = '1.0.1';
+export const TRADE_FRONTIER_VERSION = '1.1.0';
 
 /** Mayor name granted access to the in-game Dev fast-track menu & endpoints. */
 export const DEV_MAYOR_NAME = 'Nev';
@@ -203,6 +203,23 @@ export type TownActionPayload =
       readonly seedId: SeedItemId;
     }
   | {
+      readonly type: 'PLANT_ALL_FARM_BEDS';
+      readonly row: number;
+      readonly col: number;
+      readonly seedId: SeedItemId;
+    }
+  | {
+      readonly type: 'HARVEST_ALL_FARM_BEDS';
+      readonly row: number;
+      readonly col: number;
+    }
+  | {
+      readonly type: 'SET_FARM_AUTO_REPLANT';
+      readonly row: number;
+      readonly col: number;
+      readonly enabled: boolean;
+    }
+  | {
       readonly type: 'UPROOT_FARM_BED';
       readonly row: number;
       readonly col: number;
@@ -219,34 +236,6 @@ export type TownActionPayload =
       readonly quantity: number;
     }
   | {
-      readonly type: 'BUY_LIVESTOCK';
-      readonly row: number;
-      readonly col: number;
-    }
-  | {
-      readonly type: 'SELL_LIVESTOCK';
-      readonly row: number;
-      readonly col: number;
-      readonly animalId: string;
-    }
-  | {
-      readonly type: 'REFILL_TROUGH';
-      readonly row: number;
-      readonly col: number;
-      readonly quantity: number;
-    }
-  | {
-      readonly type: 'BREED_LIVESTOCK';
-      readonly row: number;
-      readonly col: number;
-    }
-  | {
-      readonly type: 'HARVEST_ANIMAL';
-      readonly row: number;
-      readonly col: number;
-      readonly animalId: string;
-    }
-  | {
       readonly type: 'QUEUE_WORKSHOP';
       readonly row: number;
       readonly col: number;
@@ -258,6 +247,16 @@ export type TownActionPayload =
       readonly col: number;
       readonly queueIndex: number;
       readonly slotId?: string;
+    }
+  | {
+      readonly type: 'SET_WORKSHOP_STANDING_ORDER';
+      readonly row: number;
+      readonly col: number;
+      readonly recipeId: WorkshopRecipeId | null;
+    }
+  | {
+      readonly type: 'CLAIM_CHARTER_ORDER';
+      readonly orderId: string;
     }
   | {
       readonly type: 'STOCK_PANTRY';

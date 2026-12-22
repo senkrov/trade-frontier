@@ -448,8 +448,6 @@ export function itemIconFor(item: StorableItemId | SeedItemId | string): IconNam
       return 'wheat';
     case 'FLOUR':
       return 'flour';
-    case 'ANIMAL_FEED':
-      return 'feed';
     case 'CARROT':
       return 'carrot';
     case 'CORN':

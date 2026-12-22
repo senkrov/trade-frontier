@@ -12,6 +12,9 @@
 import {
   BUILDING_DEFINITIONS,
   CELL_WORLD_SIZE,
+  CHARTER_GRAND_UNLOCK_TH_LEVEL,
+  CHARTER_ROTATION_SECONDS,
+  CHARTER_UNLOCK_TH_LEVEL,
   DAY_DURATION_SECONDS,
   GROUND_OBSTACLE_SPECS,
   MAX_ACTIVE_NATURE_FINDS,
@@ -28,6 +31,7 @@ import {
   SOUTH_BORDER_GATE_AXIS_WORLD,
   STARTING_INVENTORY,
   SUBDIVISIONS_PER_PLOT,
+  TOWN_HALL_UPGRADE_COSTS,
   describeTownAppetite,
   effectiveMealAppetiteGain,
   maxAllowedBuildingsForType,
@@ -76,6 +80,8 @@ import { normalizeCycleSeconds } from './worldClock';
 import type {
   ActionFailureCode,
   BuildingType,
+  CharterBoardState,
+  CharterOrder,
   EngineActionResult,
   GridTile,
   MicroBounds,
@@ -156,17 +162,14 @@ function computeAvailableItemsAtTownHall(thLevel: number): Set<StorableItemId> {
       th >= def.unlockTownHallLevel &&
       th >= spec.unlockTownHallLevel
     ) {
-      if (
-        spec.ongoingYieldItem &&
-        th >= ITEM_DEFINITIONS[spec.ongoingYieldItem].unlockTownHallLevel
-      ) {
-        available.add(spec.ongoingYieldItem);
+      if (th >= ITEM_DEFINITIONS[spec.primaryYieldItem].unlockTownHallLevel) {
+        available.add(spec.primaryYieldItem);
       }
       if (
-        spec.meatYieldItem &&
-        th >= ITEM_DEFINITIONS[spec.meatYieldItem].unlockTownHallLevel
+        spec.secondaryYieldItem &&
+        th >= ITEM_DEFINITIONS[spec.secondaryYieldItem].unlockTownHallLevel
       ) {
-        available.add(spec.meatYieldItem);
+        available.add(spec.secondaryYieldItem);
       }
     }
   }
@@ -216,9 +219,7 @@ export function unlockedMerchantItemsForTownHall(
 ): readonly StorableItemId[] {
   const th = clampTownHall(thLevel);
   const available = computeAvailableItemsAtTownHall(th);
-  return ALL_STORABLE_ITEM_IDS.filter(
-    (id) => id !== 'ANIMAL_FEED' && available.has(id),
-  );
+  return ALL_STORABLE_ITEM_IDS.filter((id) => available.has(id));
 }
 
 export function unlockedSeedsForTownHall(thLevel: number): readonly SeedItemId[] {
@@ -312,11 +313,11 @@ function computeMerchantGiveItemsForTown(
   for (const [btype, species] of livestockPens) {
     if ((built[btype] ?? 0) >= 1) {
       const spec = LIVESTOCK_SPECS[species];
-      if (spec.ongoingYieldItem && unlockedSet.has(spec.ongoingYieldItem)) {
-        producible.add(spec.ongoingYieldItem);
+      if (unlockedSet.has(spec.primaryYieldItem)) {
+        producible.add(spec.primaryYieldItem);
       }
-      if (spec.meatYieldItem && unlockedSet.has(spec.meatYieldItem)) {
-        producible.add(spec.meatYieldItem);
+      if (spec.secondaryYieldItem && unlockedSet.has(spec.secondaryYieldItem)) {
+        producible.add(spec.secondaryYieldItem);
       }
     }
   }
@@ -1282,6 +1283,7 @@ export function rollNatureFindSpawn(
     | 'natureFindRollCount'
   > & { readonly seedPouch?: SeedPouch },
   extraBlocked?: ReadonlySet<string>,
+  opts?: { readonly fastProbe?: boolean },
 ): NatureFind | null {
   const existing = state.natureFinds ?? [];
   if (existing.length >= MAX_ACTIVE_NATURE_FINDS) return null;
@@ -1291,6 +1293,57 @@ export function rollNatureFindSpawn(
     if (state.tiles[i]!.terrain === 'GRASS') grassCount += 1;
   }
   if (grassCount === 0) return null;
+
+  const rollIdx = Math.max(0, Math.floor(state.natureFindRollCount ?? 0));
+  const seed = state.worldSeed >>> 0;
+
+  // O(1) fast probe path used during Worker `fastOffline` catch-up
+  if (opts?.fastProbe && !extraBlocked) {
+    const grassTiles: GridTile[] = [];
+    for (let i = 0; i < state.tiles.length; i += 1) {
+      const t = state.tiles[i]!;
+      if (t.terrain === 'GRASS' && !t.building) grassTiles.push(t);
+    }
+    for (let attempt = 0; attempt < 24 && grassTiles.length > 0; attempt += 1) {
+      const gt = grassTiles[deterministicHash32(seed, rollIdx * 41 + attempt * 17, 0x4e465052) % grassTiles.length]!;
+      const r = gt.row * SUBDIVISIONS_PER_PLOT + (deterministicHash32(seed, attempt * 13 + rollIdx, 0x4e465257) % SUBDIVISIONS_PER_PLOT);
+      const c = gt.col * SUBDIVISIONS_PER_PLOT + (deterministicHash32(seed, attempt * 19 + rollIdx, 0x4e46434c) % SUBDIVISIONS_PER_PLOT);
+      if (state.paths[`${r}_${c}`]) continue;
+      let blocked = false;
+      for (let i = 0; i < existing.length; i += 1) {
+        if (Math.abs(existing[i]!.microRow - r) <= 4 && Math.abs(existing[i]!.microCol - c) <= 4) { blocked = true; break; }
+      }
+      if (blocked) continue;
+      for (let i = 0; i < state.wildTrees.length; i += 1) {
+        if (Math.abs(state.wildTrees[i]!.microRow - r) <= 2 && Math.abs(state.wildTrees[i]!.microCol - c) <= 2) { blocked = true; break; }
+      }
+      if (blocked) continue;
+      for (let i = 0; i < state.groundObstacles.length; i += 1) {
+        if (Math.abs(state.groundObstacles[i]!.microRow - r) <= 2 && Math.abs(state.groundObstacles[i]!.microCol - c) <= 2) { blocked = true; break; }
+      }
+      if (blocked) continue;
+      for (let i = 0; i < state.ponds.length && !blocked; i += 1) {
+        const cells = state.ponds[i]!.cells;
+        for (let j = 0; j < cells.length; j += 1) {
+          if (Math.abs(cells[j]!.row - r) <= 1 && Math.abs(cells[j]!.col - c) <= 1) { blocked = true; break; }
+        }
+      }
+      if (blocked) continue;
+      const needsSeedRescue =
+        state.seedPouch !== undefined &&
+        countTotalPlayerSeedsAndPlantedBeds(state) < 3 &&
+        !existing.some((f) => f.kind === 'WILD_SEEDS');
+      let kind: NatureFindKind;
+      if (needsSeedRescue) kind = 'WILD_SEEDS';
+      else {
+        const kindRoll = deterministicUnit32(seed, rollIdx * 31 + 7, 0x4b494e44);
+        kind = kindRoll < 0.18 ? 'WILD_SEEDS' : kindRoll < 0.59 ? 'FALLEN_BRANCH' : 'LOOSE_PEBBLES';
+      }
+      const variantSeed = deterministicHash32(r * 131 + rollIdx, c * 197, seed ^ 0x6f7261);
+      return { id: `nf_${rollIdx}_${r}_${c}`, kind, microRow: r, microCol: c, variantSeed };
+    }
+    return null;
+  }
 
   const { blocked, minR, minC, stride } = stampNatureFindBlockedGrid(state, extraBlocked);
   const candidates = new Int32Array(grassCount * SUBDIVISIONS_PER_PLOT * SUBDIVISIONS_PER_PLOT);
@@ -1314,8 +1367,6 @@ export function rollNatureFindSpawn(
 
   if (candidateCount === 0) return null;
 
-  const rollIdx = Math.max(0, Math.floor(state.natureFindRollCount ?? 0));
-  const seed = state.worldSeed >>> 0;
   const pickIdx = deterministicHash32(seed, rollIdx, 0x464f5241) % candidateCount;
   const packed = candidates[pickIdx]!;
   const spot = { row: packed >> 16, col: packed & 0xffff };
@@ -1686,5 +1737,368 @@ export function isItemUnlockableForMerchant(
   return (
     isItemUnlockedForTownHall(itemId, thLevel) &&
     isItemAvailableAtTownProgress(itemId, thLevel)
+  );
+}
+
+// ===========================================================================
+// FRONTIER CARAVAN CHARTER ORDERS (6H ROTATION, GOLD-FREE / XP-FREE / BUFF-FREE)
+// ===========================================================================
+
+export function computeCharterRotationIndex(trueTimestampMillis: number): number {
+  if (!Number.isFinite(trueTimestampMillis) || trueTimestampMillis <= 0) return 0;
+  return Math.floor(trueTimestampMillis / (CHARTER_ROTATION_SECONDS * 1000));
+}
+
+export function charterRemainingSeconds(trueTimestampMillis: number): number {
+  const safeMs = Number.isFinite(trueTimestampMillis) && trueTimestampMillis > 0
+    ? trueTimestampMillis
+    : 0;
+  const periodMs = CHARTER_ROTATION_SECONDS * 1000;
+  const remMs = periodMs - (safeMs % periodMs);
+  return Math.max(0, Math.ceil(remMs / 1000));
+}
+
+const CHARTER_REFINED_OUTPUTS: readonly StorableItemId[] = [
+  'MILLED_LUMBER',
+  'CUT_STONE',
+  'WOVEN_CLOTH',
+];
+
+const CHARTER_PROVISION_GIVE_POOL: readonly StorableItemId[] = [
+  'FLOUR',
+  'BREAD',
+  'CORNBREAD',
+  'CARROT',
+  'CORN',
+  'EGG',
+  'MILK',
+  'POTATO',
+  'CABBAGE',
+  'BUTTER',
+];
+
+const CHARTER_BOTTLENECK_PRIORITY: readonly StorableItemId[] = [
+  'SMOKED_HAM',
+  'GRAND_FEAST',
+  'PUMPKIN_PIE',
+  'HEARTY_POT_PIE',
+  'BEEF_STEW',
+  'CHEESE',
+  'SMOKED_FISH',
+  'CARROT_CAKE',
+  'ROAST_CHICKEN',
+  'WOVEN_CLOTH',
+  'CUT_STONE',
+  'MILLED_LUMBER',
+];
+
+function pickNextThBottleneckReward(
+  th: number,
+  seed: number,
+  rotationIndex: number,
+): { readonly itemId: StorableItemId; readonly qty: number } {
+  const nextCost = TOWN_HALL_UPGRADE_COSTS[Math.min(MAX_TOWN_HALL_LEVEL, th + 1)];
+  const candidates: { itemId: StorableItemId; qty: number }[] = [];
+  if (nextCost) {
+    for (const id of CHARTER_BOTTLENECK_PRIORITY) {
+      const need = nextCost.items[id] ?? 0;
+      if (need <= 0) continue;
+      if (id === 'MILLED_LUMBER' || id === 'CUT_STONE' || id === 'WOVEN_CLOTH') continue;
+      const qty = Math.max(1, Math.min(3, Math.ceil(need * 0.25)));
+      candidates.push({ itemId: id, qty });
+    }
+  }
+  if (candidates.length > 0) {
+    const idx = deterministicHash32(seed, rotationIndex * 17 + 3, 0x43484254) % candidates.length;
+    return candidates[idx]!;
+  }
+  if (th >= 4) {
+    return { itemId: 'WOVEN_CLOTH', qty: Math.max(4, th * 2) };
+  }
+  return { itemId: 'MILLED_LUMBER', qty: Math.max(10, th * 6) };
+}
+
+export function generateCharterBoard(
+  worldSeed: number,
+  rotationIndex: number,
+  townHallLevel: number,
+): CharterBoardState {
+  const th = clampTownHall(townHallLevel);
+  const seed = worldSeed >>> 0;
+  const rot = Math.max(0, Math.floor(rotationIndex));
+  if (th < CHARTER_UNLOCK_TH_LEVEL) {
+    return { rotationIndex: rot, townHallLevel: th, orders: [] };
+  }
+
+  const orders: CharterOrder[] = [];
+
+  // Slot 0 — Surplus Material Freight: raw surplus -> refined material + guaranteed specialty seed bundle
+  const rawPool: readonly StorableItemId[] = ['WOOD', 'STONE', 'WHEAT', 'WOOL'];
+  const rawGive = rawPool[deterministicHash32(seed, rot * 31 + 1, 0x43485330) % rawPool.length]!;
+  const rawGiveQty =
+    rawGive === 'WOOL'
+      ? Math.max(12, th * 8)
+      : rawGive === 'WHEAT'
+        ? Math.max(40, th * 24)
+        : Math.max(120, th * 95);
+  const refinedCandidates = CHARTER_REFINED_OUTPUTS.filter((id) =>
+    isItemUnlockedForTownHall(id, th),
+  );
+  const freightRefined =
+    refinedCandidates[
+      deterministicHash32(seed, rot * 19 + 5, 0x43485230) % Math.max(1, refinedCandidates.length)
+    ] ?? 'MILLED_LUMBER';
+  const freightRefinedQty =
+    freightRefined === 'WOVEN_CLOTH'
+      ? Math.max(4, Math.round(th * 2.5))
+      : Math.max(14, th * 9);
+  const specialtySeeds = unlockedSeedsForTownHall(th).filter((sid) => sid !== 'SEED_WHEAT');
+  const rewardSeed =
+    specialtySeeds.length > 0
+      ? specialtySeeds[
+          deterministicHash32(seed, rot * 23 + 9, 0x43485344) % specialtySeeds.length
+        ]!
+      : 'SEED_WHEAT';
+  const rewardSeedQty = rewardSeed === 'SEED_PUMPKIN' ? 3 : rewardSeed === 'SEED_CABBAGE' ? 4 : 6;
+
+  orders.push({
+    id: `ch_${rot}_0`,
+    slotIndex: 0,
+    kind: 'SURPLUS_FREIGHT',
+    title: 'Surplus Freight',
+    cost: { [rawGive]: rawGiveQty },
+    reward: {
+      items: { [freightRefined]: freightRefinedQty },
+      seeds: { [rewardSeed]: rewardSeedQty },
+    },
+    claimed: false,
+  });
+
+  // Slot 1 — Homestead Provision Crate: farm/mill/cooked surplus -> targeted next-TH bottleneck good
+  const provPool = CHARTER_PROVISION_GIVE_POOL.filter((id) =>
+    isItemUnlockedForTownHall(id, th),
+  );
+  const provGive =
+    provPool[
+      deterministicHash32(seed, rot * 37 + 11, 0x43485031) % Math.max(1, provPool.length)
+    ] ?? 'FLOUR';
+  const provGiveQty =
+    provGive === 'BREAD' || provGive === 'CORNBREAD' || provGive === 'BUTTER'
+      ? Math.max(3, Math.min(8, Math.floor(th * 0.9) + 1))
+      : Math.max(10, Math.min(28, th * 4));
+  const bottleneck = pickNextThBottleneckReward(th, seed, rot);
+
+  orders.push({
+    id: `ch_${rot}_1`,
+    slotIndex: 1,
+    kind: 'PROVISION_CRATE',
+    title: 'Provision Crate',
+    cost: { [provGive]: provGiveQty },
+    reward: {
+      items: { [bottleneck.itemId]: bottleneck.qty },
+    },
+    claimed: false,
+  });
+
+  // Slot 2 — Mayor's Grand Charter (TH4+): mixed bundle -> generous refined crate + 1 Charter Seal
+  if (th >= CHARTER_GRAND_UNLOCK_TH_LEVEL) {
+    const grandRaw: StorableItemId =
+      deterministicHash32(seed, rot * 43 + 7, 0x43484732) % 2 === 0 ? 'WOOD' : 'STONE';
+    const grandMealPool: readonly StorableItemId[] = (
+      ['BREAD', 'CORNBREAD', 'CARROT_CAKE', 'CHEESE', 'SMOKED_FISH'] as const
+    ).filter((id) => isItemUnlockedForTownHall(id, th));
+    const grandMeal =
+      grandMealPool[
+        deterministicHash32(seed, rot * 29 + 13, 0x43484d32) % Math.max(1, grandMealPool.length)
+      ] ?? 'BREAD';
+    const grandRawQty = Math.max(180, th * 110);
+    const grandMealQty = Math.max(2, Math.min(5, Math.floor(th * 0.6) + 1));
+
+    const grandRewardItems: Partial<Record<StorableItemId, number>> = {
+      MILLED_LUMBER: Math.max(18, th * 10),
+      CUT_STONE: Math.max(14, th * 8),
+    };
+    if (th >= 4) {
+      grandRewardItems.WOVEN_CLOTH = Math.max(5, Math.round(th * 2.5));
+    }
+
+    orders.push({
+      id: `ch_${rot}_2`,
+      slotIndex: 2,
+      kind: 'GRAND_CHARTER',
+      title: 'Grand Charter',
+      cost: {
+        [grandRaw]: grandRawQty,
+        [grandMeal]: grandMealQty,
+      },
+      reward: {
+        items: grandRewardItems,
+        charterSeals: 1,
+      },
+      claimed: false,
+    });
+  }
+
+  return { rotationIndex: rot, townHallLevel: th, orders };
+}
+
+export function stepCharterBoardForClock(
+  currentBoard: CharterBoardState | null | undefined,
+  worldSeed: number,
+  trueTimestampMillis: number,
+  townHallLevel: number,
+): CharterBoardState | null {
+  const th = clampTownHall(townHallLevel);
+  if (th < CHARTER_UNLOCK_TH_LEVEL) {
+    return null;
+  }
+  const rotIdx = computeCharterRotationIndex(trueTimestampMillis);
+  if (
+    currentBoard &&
+    currentBoard.rotationIndex === rotIdx &&
+    currentBoard.townHallLevel === th
+  ) {
+    return currentBoard;
+  }
+  if (
+    currentBoard &&
+    currentBoard.rotationIndex === rotIdx &&
+    currentBoard.townHallLevel < th &&
+    currentBoard.orders.some((o) => o.claimed)
+  ) {
+    // Keep claimed progress intact within the same 6h window if upgraded TH mid-rotation
+    return currentBoard;
+  }
+  return generateCharterBoard(worldSeed, rotIdx, th);
+}
+
+export function canFulfillCharterOrder(
+  state: TownState,
+  order: CharterOrder,
+): boolean {
+  if (order.claimed) return false;
+  for (const [k, qty] of Object.entries(order.cost)) {
+    if (!isValidStorableItemId(k) || !qty || qty <= 0) continue;
+    if (getItemCount(state.inventory, k) < Math.floor(qty)) return false;
+  }
+  return true;
+}
+
+export function countReadyCharterOrders(state: TownState): number {
+  const board = state.charterBoard;
+  if (!board || board.orders.length === 0) return 0;
+  let ready = 0;
+  for (const o of board.orders) {
+    if (canFulfillCharterOrder(state, o)) ready += 1;
+  }
+  return ready;
+}
+
+export function executeCharterOrder(
+  state: TownState,
+  orderId: string,
+): EngineActionResult {
+  const thLevel = getTownHallLevel(state);
+  if (thLevel < CHARTER_UNLOCK_TH_LEVEL) {
+    return fail(
+      'TOWN_HALL_LEVEL_REQUIRED',
+      `Frontier Caravan Charters unlock at Town Hall Lv.${CHARTER_UNLOCK_TH_LEVEL}.`,
+    );
+  }
+  const board =
+    state.charterBoard ??
+    generateCharterBoard(
+      state.worldSeed,
+      computeCharterRotationIndex(state.lastTrueTimestampMillis),
+      thLevel,
+    );
+  const order = board.orders.find((o) => o.id === orderId);
+  if (!order) return fail('NOT_FOUND', 'That Charter Order has rotated out.');
+  if (order.claimed) return fail('OFFER_ALREADY_CLAIMED', 'That Charter Order is already fulfilled.');
+
+  for (const [k, qty] of Object.entries(order.cost)) {
+    if (!isValidStorableItemId(k) || !qty || qty <= 0) continue;
+    const need = Math.floor(qty);
+    if (getItemCount(state.inventory, k) < need) {
+      return fail(
+        'INSUFFICIENT_RESOURCES',
+        `Need ${need} ${ITEM_DEFINITIONS[k].displayName} to fulfill ${order.title}.`,
+      );
+    }
+  }
+
+  let nextInventory = subtractItemBag(state.inventory, order.cost);
+  let nextSeedPouch = state.seedPouch;
+  const rewardParts: string[] = [];
+
+  if (order.reward.items) {
+    const matCaps = undefined;
+    void matCaps;
+    const slotCap = calculateRpgInventorySlotCap(state);
+    for (const [k, rawQty] of Object.entries(order.reward.items)) {
+      if (!isValidStorableItemId(k) || !rawQty || rawQty <= 0) continue;
+      const qty = Math.floor(rawQty);
+      const def = ITEM_DEFINITIONS[k];
+      if (isCoreMaterialId(k)) {
+        // Unclamped so fulfilling Surplus Freight never deadlocks or loses paid rewards when yards are near cap
+        nextInventory = addItemToBagUnclamped(nextInventory, k, qty);
+      } else {
+        const room = maxAddableToRpgInventory(
+          nextSeedPouch,
+          nextInventory,
+          thLevel,
+          { kind: 'item', itemId: k },
+          { explicitSlotCap: slotCap },
+        );
+        if (room < qty) {
+          return fail(
+            'STORAGE_FULL',
+            `Free ${Math.ceil((qty - room) / 50)} RPG Bag slot(s) to claim ${qty}× ${def.displayName}.`,
+          );
+        }
+        nextInventory = addItemToBagUnclamped(nextInventory, k, qty);
+      }
+      rewardParts.push(`+${qty} ${def.displayName}`);
+    }
+  }
+
+  if (order.reward.seeds) {
+    for (const [sk, rawQty] of Object.entries(order.reward.seeds)) {
+      if (!isValidSeedItemId(sk) || !rawQty || rawQty <= 0) continue;
+      const qty = Math.floor(rawQty);
+      const room = maxAddableToRpgInventory(
+        nextSeedPouch,
+        nextInventory,
+        thLevel,
+        { kind: 'seed', seedId: sk },
+      );
+      if (room < qty) {
+        return fail('STORAGE_FULL', `Seed Pouch full for ${SEED_DEFINITIONS[sk].displayName}.`);
+      }
+      nextSeedPouch = addSeedToPouch(nextSeedPouch, sk, qty);
+      rewardParts.push(`+${qty} ${SEED_DEFINITIONS[sk].displayName}`);
+    }
+  }
+
+  const sealsAdded = Math.max(0, Math.floor(order.reward.charterSeals ?? 0));
+  const nextSeals = (state.charterSeals ?? 0) + sealsAdded;
+  if (sealsAdded > 0) {
+    rewardParts.push(`+${sealsAdded} Charter Seal`);
+  }
+
+  const nextBoard: CharterBoardState = {
+    ...board,
+    orders: board.orders.map((o) => (o.id === orderId ? { ...o, claimed: true } : o)),
+  };
+
+  return succeed(
+    {
+      ...state,
+      inventory: nextInventory,
+      seedPouch: nextSeedPouch,
+      charterBoard: nextBoard,
+      charterSeals: nextSeals,
+    },
+    `Fulfilled ${order.title}: ${rewardParts.join(', ')}!`,
   );
 }

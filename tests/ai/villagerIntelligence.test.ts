@@ -411,7 +411,6 @@ describe('Perceived-Intelligence Villager AI, Attention, Social Life & Choreogra
     expect(classifyCarryHoldStyle('WOOD')).toBe('log_shoulder');
     expect(classifyCarryHoldStyle('STONE')).toBe('log_shoulder');
     expect(classifyCarryHoldStyle('FLOUR')).toBe('sack');
-    expect(classifyCarryHoldStyle('ANIMAL_FEED')).toBe('sack');
     expect(classifyCarryHoldStyle('WOOL')).toBe('sack');
     expect(classifyCarryHoldStyle('WHEAT')).toBe('sack');
     expect(classifyCarryHoldStyle('BREAD')).toBe('basket');

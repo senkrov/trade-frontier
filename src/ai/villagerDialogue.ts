@@ -764,7 +764,6 @@ function resolveWorkBuildingDialogue(
 
     case 'MILLER': {
       const dishName = craftItemName ?? 'Flour';
-      const isFeed = headOutputItem === 'ANIMAL_FEED';
       if (storageFull) {
         return buildResult(ctx, speakerTitle, 'cheerful', [
           'Sacks are piled clear to the chute — ready for the Barn Hauler!',
@@ -780,17 +779,7 @@ function resolveWorkBuildingDialogue(
         speakerTitle,
         activeCraft ? 'busy' : 'cheerful',
         activeCraft
-          ? isFeed
-            ? [
-                `Sails are humming — grinding hearty ${dishName} for our pastures and coops!`,
-                coworker
-                  ? `With ${coworker} feeding the hopper, this ${dishName} pours out smooth as silk!`
-                  : `Listen to those millstones crush grain into rich ${dishName}!`,
-                `Tying up fresh sacks of ${dishName} to keep every livestock trough brimming!`,
-                'Steady valley wind turns grain into happy herds in no time!',
-                workFlavor,
-              ]
-            : [
+          ? [
                 `Sails are catching a steady breeze — grinding snowy ${dishName} fine!`,
                 coworker
                   ? `With ${coworker} watching the hopper, this ${dishName} mills smooth as silk!`
@@ -991,7 +980,6 @@ function resolveWorkBuildingDialogue(
     }
 
     case 'SHEPHERD': {
-      const noFeed = (b?.livestock?.troughFeed ?? 0) <= 0;
       const isChickens = b?.type === 'CHICKEN_COOP';
       if (storageFull) {
         return buildResult(ctx, speakerTitle, 'cheerful', [
@@ -1007,36 +995,6 @@ function resolveWorkBuildingDialogue(
           workFlavor,
         ]);
       }
-      if (noFeed) {
-        return buildResult(
-          ctx,
-          speakerTitle,
-          'cheerful',
-          isChickens
-            ? [
-                standby
-                  ? 'Leaning on the coop fence in the sun — top off the trough for fresh eggs!'
-                  : 'Hens are pecking around — top off the feed trough for fresh eggs!',
-                coworker
-                  ? `${coworker} and I tidied the nesting straw — just need a scoop of Animal Feed!`
-                  : "Coop's tidy, just waiting on a scoop of Animal Feed!",
-                'Cluckers are eager for golden grain in the east trough!',
-                'Refill the feed bin and these hens will lay in no time!',
-                workFlavor,
-              ]
-            : [
-                standby
-                  ? 'Watching the flock graze from the gate — add Animal Feed so their wool grows thick!'
-                  : "Flock's grazing quiet — add Animal Feed so their wool grows thick!",
-                coworker
-                  ? `${coworker} and I checked every fence rail — just waiting on Animal Feed in the trough!`
-                  : "Feed trough's running empty over by the fence!",
-                'Top up the grain trough and these ewes will thrive!',
-                'Calm lambs resting in the clover until fresh Animal Feed arrives.',
-                workFlavor,
-              ],
-        );
-      }
       return buildResult(
         ctx,
         speakerTitle,
@@ -1045,19 +1003,19 @@ function resolveWorkBuildingDialogue(
           ? [
               'Hens are clucking happy and the nesting boxes are warm!',
               coworker
-                ? `${coworker} checks the nesting boxes while I scatter golden grain!`
-                : 'Scattering golden feed so we get plenty of fresh eggs!',
-              "Keeping the coop cozy and counting today's chicks!",
+                ? `${coworker} checks the nesting boxes while I tend the flock!`
+                : 'Fresh clover and sunshine keep these hens laying steady!',
+              "Keeping the coop cozy and counting today's eggs!",
               'Feathers everywhere, but these hens earn their keep!',
               workFlavor,
             ]
           : [
               "Flock's looking fluffy and calm out in the paddock!",
               coworker
-                ? `With ${coworker} watching the south fence, not a single lamb wanders off!`
-                : 'Gentle hand with the crook keeps every lamb right at ease.',
+                ? `With ${coworker} watching the south fence, not a single sheep wanders off!`
+                : 'Gentle hand with the crook keeps every sheep right at ease.',
               'Thick soft fleece coming in nicely on these sheep!',
-              'Fresh grass and full troughs make for happy wool-bearers!',
+              'Fresh pasture grass makes for happy wool-bearers!',
               workFlavor,
             ],
       );
@@ -1065,7 +1023,6 @@ function resolveWorkBuildingDialogue(
 
     case 'RANCHER':
     default: {
-      const noFeed = (b?.livestock?.troughFeed ?? 0) <= 0;
       const isPigs = b?.type === 'PIG_PEN';
       if (storageFull) {
         return buildResult(ctx, speakerTitle, 'cheerful', [
@@ -1076,21 +1033,6 @@ function resolveWorkBuildingDialogue(
             ? `${coworker} and I filled every single crate out here in the pasture!`
             : 'Giving the herd an extra brush while we wait for the Hauler!',
           'Fine pasture yield stacked neatly and waiting for collection!',
-          workFlavor,
-        ]);
-      }
-      if (noFeed) {
-        return buildResult(ctx, speakerTitle, 'cheerful', [
-          standby
-            ? 'Resting by the rail on standby — pour in some Animal Feed when you can!'
-            : "Trough's licked clean — pour in some Animal Feed when you can!",
-          coworker
-            ? `${coworker} and I checked the herd — healthy as can be, just waiting on feed!`
-            : "Herd's healthy, just waiting on fresh feed in the trough!",
-          "Bring a sack of Animal Feed from the Windmill to keep 'em growing!",
-          isPigs
-            ? 'These hogs keep nudging the empty trough — ready for grain!'
-            : 'Cows are chewing clover while we wait on fresh Animal Feed!',
           workFlavor,
         ]);
       }

@@ -50,20 +50,23 @@ import { migrateLegacyStateToV5 } from './legacyMigration';
 import {
   LIVESTOCK_SPECS,
   createInitialLivestockPen,
-  penMaxTroughFeedForLevel,
-  type LivestockAnimal,
   type LivestockPenState,
 } from './livestock';
 import {
+  DEFAULT_STANDING_RECIPE_BY_WORKSHOP,
   WORKSHOP_RECIPES,
   isValidWorkshopRecipeId,
   type WorkshopBuildingType,
+  type WorkshopRecipeId,
 } from './recipes';
 import { ensureTownWellPresent, reconcileExcessAssignedWorkers } from './simulation';
 import { normalizeCycleSeconds } from './worldClock';
 import {
   CURRENT_SAVE_VERSION,
   type BuildingType,
+  type CharterBoardState,
+  type CharterOrder,
+  type CharterOrderSlotKind,
   type CraftQueueSlot,
   type GridCoord,
   type GroundObstacleKind,
@@ -134,17 +137,21 @@ function isValidGroundObstacleKind(value: unknown): value is GroundObstacleKind 
 function parseItemBag(raw: unknown): ItemBag {
   if (!isRecord(raw)) return {};
   const bag: MutableItemBag = {};
-  for (const [k, v] of Object.entries(raw)) {
+  for (const k in raw) {
+    if (!Object.hasOwn(raw, k)) continue;
+    const v = raw[k];
     if (!isFiniteNonNeg(v)) continue;
     const n = Math.floor(v);
     if (n <= 0) continue;
     if (isValidStorableItemId(k)) {
       bag[k] = (bag[k] ?? 0) + n;
     } else if (isRetiredArtisanCraftId(k)) {
-      // Lossless v5 -> v6 migration: convert retired artisan crafts back into core materials
+      // Lossless v5->v6 & v6->v7 migration: convert retired items back into base materials
       const refund = RETIRED_ARTISAN_CRAFT_REFUNDS[k];
       if (refund) {
-        for (const [rk, rq] of Object.entries(refund)) {
+        for (const rk in refund) {
+          if (!Object.hasOwn(refund, rk)) continue;
+          const rq = refund[rk as StorableItemId];
           if (rq && rq > 0 && isValidStorableItemId(rk)) {
             bag[rk] = (bag[rk] ?? 0) + rq * n;
           }
@@ -158,7 +165,9 @@ function parseItemBag(raw: unknown): ItemBag {
 function parseSeedPouch(raw: unknown): SeedPouch {
   if (!isRecord(raw)) return {};
   const pouch: MutableSeedPouch = {};
-  for (const [k, v] of Object.entries(raw)) {
+  for (const k in raw) {
+    if (!Object.hasOwn(raw, k)) continue;
+    const v = raw[k];
     if (isValidSeedItemId(k) && isFiniteNonNeg(v)) {
       const n = Math.floor(v);
       if (n > 0) pouch[k] = n;
@@ -180,11 +189,15 @@ function parseFarmBeds(raw: unknown, level: number): readonly FarmBedState[] {
       seedId && isFiniteNonNeg(item.elapsedSeconds)
         ? Math.min(totalSeconds, item.elapsedSeconds)
         : 0;
+    const lastSeedId = isValidSeedItemId(item.lastSeedId)
+      ? item.lastSeedId
+      : seedId;
     parsed.push({
       bedIndex: Math.floor(item.bedIndex),
       seedId,
       elapsedSeconds,
       totalSeconds,
+      ...(lastSeedId ? { lastSeedId } : {}),
     });
   }
   return expandFarmBedsForLevel(parsed, level);
@@ -193,63 +206,80 @@ function parseFarmBeds(raw: unknown, level: number): readonly FarmBedState[] {
 function parseLivestockPen(
   raw: unknown,
   fallbackSpecies: LivestockPenState['species'],
-  penLevel: number,
-): LivestockPenState {
-  if (!isRecord(raw)) return createInitialLivestockPen(fallbackSpecies);
+): {
+  readonly pen: LivestockPenState;
+  readonly refundedWheat: number;
+} {
+  if (!isRecord(raw)) {
+    return { pen: createInitialLivestockPen(fallbackSpecies), refundedWheat: 0 };
+  }
   const species = fallbackSpecies;
   const spec = LIVESTOCK_SPECS[species];
-  const animals: LivestockAnimal[] = [];
-  let maxAnimalIdNum = 0;
-
-  if (Array.isArray(raw.animals)) {
-    for (const a of raw.animals) {
-      if (!isRecord(a) || typeof a.id !== 'string' || !a.id) continue;
-      const m = /_(\d+)$/.exec(a.id);
-      if (m) maxAnimalIdNum = Math.max(maxAnimalIdNum, Number(m[1]));
-
-      const rawStage =
-        a.stage === 'BABY' || a.stage === 'READY_FOR_HARVEST'
-          ? a.stage
-          : 'ADULT';
-      const stage =
-        rawStage === 'READY_FOR_HARVEST' && spec.lifespanCycles === null
-          ? 'ADULT'
-          : rawStage;
-      const lifespanCyclesRemaining =
-        spec.lifespanCycles === null
-          ? null
-          : isFiniteNonNeg(a.lifespanCyclesRemaining)
-            ? Math.min(spec.lifespanCycles, Math.floor(a.lifespanCyclesRemaining))
-            : stage === 'READY_FOR_HARVEST'
-              ? 0
-              : spec.lifespanCycles;
-
-      animals.push({
-        id: a.id,
-        species,
-        stage,
-        cycleElapsedSeconds: isFiniteNonNeg(a.cycleElapsedSeconds)
-          ? a.cycleElapsedSeconds
-          : 0,
-        lifespanCyclesRemaining,
-      });
-    }
-  }
-
-  const maxTrough = penMaxTroughFeedForLevel(penLevel);
-  const rawTrough = isFiniteNonNeg(raw.troughFeed) ? Math.floor(raw.troughFeed) : 0;
-  const rawNextSerial = isFiniteNonNeg(raw.nextAnimalSerial)
-    ? Math.floor(raw.nextAnimalSerial)
-    : 1;
-
+  // Lossless v6 -> v7 migration: refund legacy manual troughFeed back into WHEAT (2 WHEAT / ANIMAL_FEED)
+  const legacyTrough = isFiniteNonNeg(raw.troughFeed) ? Math.floor(raw.troughFeed) : 0;
+  const refundedWheat = legacyTrough > 0 ? legacyTrough * 2 : 0;
+  const hasNewTimer =
+    typeof raw.yieldCycleCounter === 'number' ||
+    typeof raw.cycleSecondsElapsed === 'number';
+  const cycleSecondsElapsed =
+    hasNewTimer && isFiniteNonNeg(raw.cycleSecondsElapsed)
+      ? Math.min(spec.cycleSeconds, raw.cycleSecondsElapsed)
+      : 0;
+  const yieldCycleCounter =
+    hasNewTimer && isFiniteNonNeg(raw.yieldCycleCounter)
+      ? Math.floor(raw.yieldCycleCounter)
+      : 0;
   return {
-    species,
-    troughFeed: Math.min(maxTrough, rawTrough),
-    animals,
-    breedCooldownRemainingSeconds: isFiniteNonNeg(raw.breedCooldownRemainingSeconds)
-      ? raw.breedCooldownRemainingSeconds
-      : 0,
-    nextAnimalSerial: Math.max(1, maxAnimalIdNum + 1, animals.length + 1, rawNextSerial),
+    pen: {
+      species,
+      cycleSecondsElapsed,
+      yieldCycleCounter,
+    },
+    refundedWheat,
+  };
+}
+
+function parseCharterBoard(raw: unknown): CharterBoardState | null {
+  if (!isRecord(raw) || !Array.isArray(raw.orders)) return null;
+  if (!isFiniteNonNeg(raw.rotationIndex) || !isFinitePos(raw.townHallLevel)) return null;
+  const orders: CharterOrder[] = [];
+  for (const ro of raw.orders) {
+    if (!isRecord(ro) || typeof ro.id !== 'string' || !ro.id) continue;
+    const slotIndex =
+      ro.slotIndex === 0 || ro.slotIndex === 1 || ro.slotIndex === 2
+        ? ro.slotIndex
+        : null;
+    const kind: CharterOrderSlotKind | null =
+      ro.kind === 'SURPLUS_FREIGHT' ||
+      ro.kind === 'PROVISION_CRATE' ||
+      ro.kind === 'GRAND_CHARTER'
+        ? ro.kind
+        : null;
+    if (slotIndex === null || kind === null) continue;
+    const rewardRaw = isRecord(ro.reward) ? ro.reward : {};
+    const rewardItems = parseItemBag(rewardRaw.items);
+    const rewardSeeds = parseSeedPouch(rewardRaw.seeds);
+    const charterSeals = isFiniteNonNeg(rewardRaw.charterSeals)
+      ? Math.floor(rewardRaw.charterSeals)
+      : 0;
+    orders.push({
+      id: ro.id,
+      slotIndex,
+      kind,
+      title: typeof ro.title === 'string' && ro.title ? ro.title : 'Charter Order',
+      cost: parseItemBag(ro.cost),
+      reward: {
+        ...(Object.keys(rewardItems).length > 0 ? { items: rewardItems } : {}),
+        ...(Object.keys(rewardSeeds).length > 0 ? { seeds: rewardSeeds } : {}),
+        ...(charterSeals > 0 ? { charterSeals } : {}),
+      },
+      claimed: Boolean(ro.claimed),
+    });
+  }
+  return {
+    rotationIndex: Math.floor(raw.rotationIndex),
+    townHallLevel: Math.min(MAX_TOWN_HALL_LEVEL, Math.max(1, Math.floor(raw.townHallLevel))),
+    orders,
   };
 }
 
@@ -458,7 +488,11 @@ function parseNatureFinds(raw: unknown): readonly NatureFind[] {
  */
 export function parseV5TownStateRecord(
   rawState: Record<string, unknown>,
-  opts?: { readonly isLegacyV4?: boolean; readonly isLegacyV5?: boolean },
+  opts?: {
+    readonly isLegacyV4?: boolean;
+    readonly isLegacyV5?: boolean;
+    readonly isLegacyV6?: boolean;
+  },
 ): TownState | null {
   if (!Array.isArray(rawState.tiles) || rawState.tiles.length === 0) return null;
 
@@ -472,6 +506,7 @@ export function parseV5TownStateRecord(
   let maxCraftSlotSerial = 0;
   let thLevel = 1;
   let refundedQueueInputs: ItemBag = {};
+  let refundedLegacyFeedWheat = 0;
 
   for (const rt of rawState.tiles) {
     if (!isRecord(rt) || !isFiniteNonNeg(rt.row) || !isFiniteNonNeg(rt.col)) continue;
@@ -543,6 +578,48 @@ export function parseV5TownStateRecord(
       const parsedStoredSeeds =
         type === 'FARM_PLOT' ? parseSeedPouch(rb.storedSeeds) : {};
 
+      // Strip legacy ANIMAL_FEED from building crates (e.g. jammed Windmill crates) and refund
+      // 2 WHEAT each directly into town inventory so crates unjam immediately on v6 -> v7 migration.
+      let rawStoredItems: unknown = rb.storedItems;
+      if (isRecord(rawStoredItems) && Object.hasOwn(rawStoredItems, 'ANIMAL_FEED')) {
+        const legacyCrateFeed = isFiniteNonNeg(rawStoredItems.ANIMAL_FEED)
+          ? Math.floor(rawStoredItems.ANIMAL_FEED)
+          : 0;
+        if (legacyCrateFeed > 0) {
+          refundedLegacyFeedWheat += legacyCrateFeed * 2;
+        }
+        const stripped: Record<string, unknown> = { ...rawStoredItems };
+        delete stripped.ANIMAL_FEED;
+        rawStoredItems = stripped;
+      }
+
+      const parsedLivestock =
+        isLivestockBuildingType(type) && species
+          ? parseLivestockPen(rb.livestock, species)
+          : null;
+      if (parsedLivestock && parsedLivestock.refundedWheat > 0) {
+        refundedLegacyFeedWheat += parsedLivestock.refundedWheat;
+      }
+
+      let standingRecipeId: WorkshopRecipeId | null | undefined;
+      if (parsedQueue) {
+        if (rb.standingRecipeId === null) {
+          standingRecipeId = null;
+        } else if (
+          isValidWorkshopRecipeId(rb.standingRecipeId) &&
+          WORKSHOP_RECIPES[rb.standingRecipeId].workshop === (type as WorkshopBuildingType)
+        ) {
+          standingRecipeId = rb.standingRecipeId;
+        } else if (
+          rb.standingRecipeId === undefined &&
+          (opts?.isLegacyV6 || opts?.isLegacyV5 || opts?.isLegacyV4)
+        ) {
+          standingRecipeId = DEFAULT_STANDING_RECIPE_BY_WORKSHOP[type as WorkshopBuildingType] ?? null;
+        } else {
+          standingRecipeId = DEFAULT_STANDING_RECIPE_BY_WORKSHOP[type as WorkshopBuildingType] ?? null;
+        }
+      }
+
       building = {
         id,
         type,
@@ -554,7 +631,7 @@ export function parseV5TownStateRecord(
         productionProgress: isFiniteNonNeg(rb.productionProgress)
           ? Math.min(1, rb.productionProgress)
           : 0,
-        storedItems: parseItemBag(rb.storedItems),
+        storedItems: parseItemBag(rawStoredItems),
         ...(Object.keys(parsedStoredSeeds).length > 0
           ? { storedSeeds: parsedStoredSeeds }
           : {}),
@@ -583,14 +660,18 @@ export function parseV5TownStateRecord(
         ...(type === 'FARM_PLOT'
           ? {
               cropBeds: parseFarmBeds(rb.cropBeds, level),
+              ...(typeof rb.autoReplant === 'boolean' ? { autoReplant: rb.autoReplant } : {}),
               waterCurrent: farmWaterCurrent,
               waterTrip: parseWaterFetchTrip(rb.waterTrip, assignedWorkers),
             }
           : {}),
-        ...(isLivestockBuildingType(type) && species
-          ? { livestock: parseLivestockPen(rb.livestock, species, level) }
+        ...(parsedLivestock ? { livestock: parsedLivestock.pen } : {}),
+        ...(parsedQueue
+          ? {
+              craftQueue: parsedQueue.slots,
+              ...(standingRecipeId !== undefined ? { standingRecipeId } : {}),
+            }
           : {}),
-        ...(parsedQueue ? { craftQueue: parsedQueue.slots } : {}),
         ...(isStorageBuildingType(type) ? { haulerTrip: parseHaulerTrip(rb.haulerTrip) } : {}),
       };
     }
@@ -798,6 +879,15 @@ export function parseV5TownStateRecord(
       parsedInventory = addItemToBagUnclamped(parsedInventory, rk as StorableItemId, rv);
     }
   }
+  if (refundedLegacyFeedWheat > 0) {
+    parsedInventory = addItemToBagUnclamped(parsedInventory, 'WHEAT', refundedLegacyFeedWheat);
+  }
+
+  const parsedCharterBoard = parseCharterBoard(rawState.charterBoard);
+  const parsedCharterSeals =
+    isFiniteNonNeg(rawState.charterSeals) && Math.floor(rawState.charterSeals) > 0
+      ? Math.floor(rawState.charterSeals)
+      : 0;
 
   const hungerInterval = Math.max(
     1,
@@ -851,6 +941,8 @@ export function parseV5TownStateRecord(
           : dayNumber,
       ),
     ),
+    ...(parsedCharterBoard ? { charterBoard: parsedCharterBoard } : {}),
+    ...(parsedCharterSeals > 0 ? { charterSeals: parsedCharterSeals } : {}),
     natureFinds: parseNatureFinds(rawState.natureFinds),
     natureFindRemainderSeconds: isFiniteNonNeg(rawState.natureFindRemainderSeconds)
       ? rawState.natureFindRemainderSeconds
@@ -929,6 +1021,11 @@ export function deserializeTownState(rawJson: string): TownState | null {
 
   if (version === 5) {
     const hydrated = parseV5TownStateRecord(rawState, { isLegacyV5: true });
+    return hydrated ? finalizeHydratedTown(hydrated) : null;
+  }
+
+  if (version === 6) {
+    const hydrated = parseV5TownStateRecord(rawState, { isLegacyV6: true });
     return hydrated ? finalizeHydratedTown(hydrated) : null;
   }
 

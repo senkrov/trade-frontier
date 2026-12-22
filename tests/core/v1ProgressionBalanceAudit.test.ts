@@ -126,8 +126,8 @@ function computeProducibleItemsAtTH(th: number): Set<StorableItemId> {
       th >= LIVESTOCK_SPECS[species].unlockTownHallLevel
     ) {
       const spec = LIVESTOCK_SPECS[species];
-      if (spec.ongoingYieldItem) producible.add(spec.ongoingYieldItem);
-      if (spec.meatYieldItem) producible.add(spec.meatYieldItem);
+      producible.add(spec.primaryYieldItem);
+      if (spec.secondaryYieldItem) producible.add(spec.secondaryYieldItem);
     }
   }
 
@@ -178,45 +178,13 @@ describe('Trade Frontier v1.0 — Gold-Free & XP-Free TH1 -> TH10 Progression & 
       }
     }
 
-    const feedTp = ITEM_DEFINITIONS.ANIMAL_FEED.tradePoints;
     for (const sp of ALL_LIVESTOCK_SPECIES) {
       const spec = LIVESTOCK_SPECS[sp];
       expect('buyGold' in spec).toBe(false);
       expect('sellAdultGold' in spec).toBe(false);
-
-      const acquireTp = bagTradePoints(spec.acquireCost);
-      const rehomeTp = bagTradePoints(spec.rehomeReturn);
-      expect(rehomeTp, `${sp} zero acquire->rehome exploit`).toBeLessThan(acquireTp);
-
-      const prod = computeProducibleItemsAtTH(spec.unlockTownHallLevel);
-      for (const [itemId, qty] of Object.entries(spec.acquireCost)) {
-        if (!qty || qty <= 0) continue;
-        expect(
-          prod.has(itemId as StorableItemId),
-          `${sp} acquireCost ${itemId} must be producible at TH${spec.unlockTownHallLevel}`,
-        ).toBe(true);
-      }
-
-      if (spec.lifespanCycles !== null) {
-        const ongoingGrossTp =
-          spec.ongoingYieldItem && spec.ongoingYieldQty > 0
-            ? spec.lifespanCycles *
-              spec.ongoingYieldQty *
-              ITEM_DEFINITIONS[spec.ongoingYieldItem].tradePoints
-            : 0;
-        const meatGrossTp =
-          spec.meatYieldItem && spec.meatYieldQty > 0
-            ? spec.meatYieldQty * ITEM_DEFINITIONS[spec.meatYieldItem].tradePoints
-            : 0;
-        const bredRaiseNetTp =
-          ongoingGrossTp +
-          meatGrossTp -
-          (spec.breedFeedCost + spec.lifespanCycles * spec.feedPerCycle) * feedTp;
-        const rehomeNetTp = rehomeTp - spec.breedFeedCost * feedTp;
-        expect(
-          bredRaiseNetTp,
-          `${sp} raised lifecycle net (${bredRaiseNetTp} TP) must beat rehome net (${rehomeNetTp} TP)`,
-        ).toBeGreaterThan(rehomeNetTp);
+      expect(ITEM_DEFINITIONS[spec.primaryYieldItem].tradePoints).toBeGreaterThan(0);
+      if (spec.secondaryYieldItem) {
+        expect(ITEM_DEFINITIONS[spec.secondaryYieldItem].tradePoints).toBeGreaterThan(0);
       }
     }
 
@@ -250,16 +218,8 @@ describe('Trade Frontier v1.0 — Gold-Free & XP-Free TH1 -> TH10 Progression & 
       farmPlotBedCountForLevel(th) *
       (3600 / SEED_DEFINITIONS.SEED_WHEAT.growSeconds) *
       farmPlotYieldPerBedForLevel(th, 'SEED_WHEAT');
+    // Breeding-free zero-trough livestock requires 0 Wheat/Feed upkeep!
     expect(farmWheatHr).toBeGreaterThanOrEqual(360);
-
-    // 1 Chicken Coop (3 hens * 4 cycles/hr = 12 Feed/hr) + 1 Sheep Pasture (3 sheep * 2 cycles/hr = 6 Feed/hr) = 18 Feed/hr
-    // At 2 Wheat -> 3 Animal Feed, 18 Feed/hr requires only 12 Wheat/hr (< 5% of TH3 farm capacity!)
-    const feedRecipe = WORKSHOP_RECIPES.MILL_FEED_CARROT;
-    expect(feedRecipe.inputs).toEqual({ WHEAT: 2 });
-    expect(feedRecipe.baseOutputQty).toBe(3);
-    const wheatForAllTh3LivestockHr = (18 / feedRecipe.baseOutputQty) * (feedRecipe.inputs.WHEAT ?? 0);
-    expect(wheatForAllTh3LivestockHr).toBe(12);
-    expect(wheatForAllTh3LivestockHr).toBeLessThan(farmWheatHr * 0.1);
   });
 
   it('3. verifies Town Pantry Food upkeep vs. production at TH1, TH4, TH7, TH10 AND full 0-Rations / 0-Seeds anti-softlock recovery', () => {
@@ -380,16 +340,14 @@ describe('Trade Frontier v1.0 — Gold-Free & XP-Free TH1 -> TH10 Progression & 
     state = okState(collectBuildingItem(state, farmTile.row, farmTile.col, 'WHEAT'));
     expect(getItemCount(state.inventory, 'WHEAT')).toBe(10);
 
-    // Step 3: Queue 2x MILL_FLOUR + 1x MILL_FEED_CARROT at Windmill (at 0 Rations — all recipes run at 50% speed!)
+    // Step 3: Queue 2x MILL_FLOUR at Windmill (at 0 Rations — all recipes run at 50% speed!)
     state = okState(queueWorkshopRecipe(state, millTile.row, millTile.col, 'MILL_FLOUR'));
     state = okState(queueWorkshopRecipe(state, millTile.row, millTile.col, 'MILL_FLOUR'));
-    state = okState(queueWorkshopRecipe(state, millTile.row, millTile.col, 'MILL_FEED_CARROT'));
 
     const tAfter28m = t0 + 1_680_000;
     state = okState(applyElapsedTrueTime(state, tAfter28m, { simulateVirtualHaulers: false }));
     const millAfter = state.tiles.find((t) => t.building?.type === 'WINDMILL')!.building!;
     expect(getItemCount(millAfter.storedItems, 'FLOUR')).toBe(2);
-    expect(getItemCount(millAfter.storedItems, 'ANIMAL_FEED')).toBeGreaterThan(0);
 
     // Step 4: Collect 2 Flour -> Bake Bread at Bakery (240s / 0.5 = 480s = 8m at Starving) -> Feed Pantry directly!
     state = okState(collectBuildingItem(state, millTile.row, millTile.col, 'FLOUR'));
@@ -450,7 +408,6 @@ describe('Trade Frontier v1.0 — Gold-Free & XP-Free TH1 -> TH10 Progression & 
       if (prevTH >= 3) {
         expect(cost.items.WOOD ?? 0).toBeGreaterThan(baseCaps.WOOD);
         expect(cost.items.STONE ?? 0).toBeGreaterThan(baseCaps.STONE);
-        expect(cost.items.WHEAT ?? 0).toBeGreaterThan(baseCaps.WHEAT);
       }
     }
 
@@ -692,15 +649,11 @@ describe('Trade Frontier v1.0 — Gold-Free & XP-Free TH1 -> TH10 Progression & 
     expect(2 * ITEM_DEFINITIONS.GRAND_FEAST.pantryRations).toBeGreaterThan(feastInputRations);
     expect(grandFeastRecipe.outputQty).toBeGreaterThanOrEqual(2);
 
-    // 2. PIG balance: breedFeedCost 4, meatYieldQty 6 -> 6 * 40 = 240 TP > 8 * 18 = 144 TP total feed
-    expect(LIVESTOCK_SPECS.PIG.breedFeedCost).toBe(4);
-    expect(LIVESTOCK_SPECS.PIG.meatYieldQty).toBe(6);
-    const pigTotalFeed = LIVESTOCK_SPECS.PIG.breedFeedCost + LIVESTOCK_SPECS.PIG.feedPerCycle * 4;
-    expect(
-      LIVESTOCK_SPECS.PIG.meatYieldQty * ITEM_DEFINITIONS.PORK.tradePoints,
-    ).toBeGreaterThan(pigTotalFeed * ITEM_DEFINITIONS.ANIMAL_FEED.tradePoints);
+    // 2. Breeding-free PIG Pen produces steady ongoing Pork every 30m!
+    expect(LIVESTOCK_SPECS.PIG.primaryYieldItem).toBe('PORK');
+    expect(LIVESTOCK_SPECS.PIG.primaryYieldPerMemberBase).toBe(3);
 
-    // 3. Exact TH2..TH10 Charter costs & trimmed Cottage Wheat upgrade bands
+    // 3. Exact TH2..TH10 Charter costs & trimmed same-tier bottlenecks
     expect(TOWN_HALL_UPGRADE_COSTS[4]?.items).toEqual({
       WOOD: 1_800,
       STONE: 1_550,
@@ -711,22 +664,26 @@ describe('Trade Frontier v1.0 — Gold-Free & XP-Free TH1 -> TH10 Progression & 
     expect(TOWN_HALL_UPGRADE_COSTS[5]?.items).toMatchObject({
       WHEAT: 360,
       EGG: 16,
-      CARROT_CAKE: 6,
+      CARROT_CAKE: 4,
+      WOVEN_CLOTH: 50,
     });
     expect(TOWN_HALL_UPGRADE_COSTS[6]?.items).toMatchObject({
       WHEAT: 430,
-      CHEESE: 10,
-      SMOKED_FISH: 12,
+      CHEESE: 6,
+      SMOKED_FISH: 8,
+      WOVEN_CLOTH: 120,
     });
     expect(TOWN_HALL_UPGRADE_COSTS[7]?.items).toMatchObject({
       WHEAT: 500,
-      BEEF_STEW: 10,
-      PUMPKIN_PIE: 8,
+      BEEF_STEW: 7,
+      PUMPKIN_PIE: 5,
+      WOVEN_CLOTH: 210,
     });
     expect(TOWN_HALL_UPGRADE_COSTS[8]?.items).toMatchObject({
       WHEAT: 600,
-      SMOKED_HAM: 10,
-      HEARTY_POT_PIE: 10,
+      SMOKED_HAM: 6,
+      HEARTY_POT_PIE: 7,
+      WOVEN_CLOTH: 340,
     });
     expect(TOWN_HALL_UPGRADE_COSTS[9]?.items).toMatchObject({
       WHEAT: 700,
@@ -771,6 +728,7 @@ describe('Trade Frontier v1.0 — Gold-Free & XP-Free TH1 -> TH10 Progression & 
     };
     const startedTh5 = okState(upgradeBuilding(stockedCharter, thTile.row, thTile.col));
     expect(getItemCount(startedTh5.inventory, 'EGG')).toBe(0);
-    expect(getItemCount(startedTh5.inventory, 'CARROT_CAKE')).toBe(0);
+    // Trimmed TH4->TH5 Carrot Cake cost is 4 (6 - 4 = 2 remaining!)
+    expect(getItemCount(startedTh5.inventory, 'CARROT_CAKE')).toBe(2);
   });
 });

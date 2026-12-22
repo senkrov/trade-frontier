@@ -294,21 +294,24 @@ export async function recordTownActionStats(
     treesChopped: action.type === 'CHOP_TREE' ? 1 : 0,
     obstaclesCleared: action.type === 'CLEAR_OBSTACLE' ? 1 : 0,
     pondsFilled: action.type === 'FILL_POND' ? 1 : 0,
-    cropsPlanted: action.type === 'PLANT_FARM_BED' ? 1 : 0,
+    cropsPlanted:
+      action.type === 'PLANT_FARM_BED' || action.type === 'PLANT_ALL_FARM_BEDS' ? 1 : 0,
     cropsHarvested: passiveHarvestDelta,
-    animalsBought: action.type === 'BUY_LIVESTOCK' ? 1 : 0,
-    animalsBred: action.type === 'BREED_LIVESTOCK' ? 1 : 0,
-    animalsHarvested: action.type === 'HARVEST_ANIMAL' ? 1 : 0,
-    troughRefills: action.type === 'REFILL_TROUGH' ? 1 : 0,
+    animalsBought: 0,
+    animalsBred: 0,
+    animalsHarvested: 0,
+    troughRefills: 0,
     recipesQueued: action.type === 'QUEUE_WORKSHOP' ? 1 : 0,
-    itemsCollected: action.type === 'COLLECT_BUILDING_ITEM' ? 1 : 0,
+    itemsCollected:
+      action.type === 'COLLECT_BUILDING_ITEM' || action.type === 'HARVEST_ALL_FARM_BEDS' ? 1 : 0,
     pantryRationsStocked: rationsGained,
     fishCaught: action.type === 'FISH_POND' ? 1 : 0,
     natureFindsCollected: action.type === 'COLLECT_NATURE_FIND' ? 1 : 0,
     merchantTrades:
-      action.type === 'TRADE_WITH_MERCHANT' &&
-      action.offerId !== 'skip_page' &&
-      action.offerId !== 'refresh_batch'
+      action.type === 'CLAIM_CHARTER_ORDER' ||
+      (action.type === 'TRADE_WITH_MERCHANT' &&
+        action.offerId !== 'skip_page' &&
+        action.offerId !== 'refresh_batch')
         ? 1
         : 0,
   };

@@ -37,12 +37,11 @@ const MIN_RESUME_SYNC_GAP_MS = 1_500;
 const RECONNECT_BACKOFFS_MS = [3_000, 5_000, 10_000] as const;
 
 const VERSION_GUARDED_ACTION_TYPES: ReadonlySet<TownActionRequest['type']> = new Set([
-  'BUY_LIVESTOCK',
   'STOCK_PANTRY',
-  'REFILL_TROUGH',
   'COMPOST_ITEM',
   'DISCARD_SEED',
   'CANCEL_WORKSHOP',
+  'CLAIM_CHARTER_ORDER',
 ]);
 
 /**

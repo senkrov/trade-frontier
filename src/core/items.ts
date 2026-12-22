@@ -69,7 +69,6 @@ export type StorableItemId =
   | 'FISH'
   // Mill Goods (RPG Inventory — Ingredients)
   | 'FLOUR'
-  | 'ANIMAL_FEED'
   // Animal Goods (RPG Inventory — Ingredients)
   | 'EGG'
   | 'CHICKEN_MEAT'
@@ -101,8 +100,9 @@ export type MutableItemBag = Partial<Record<StorableItemId, number>>;
 export type MutableSeedPouch = Partial<Record<SeedItemId, number>>;
 
 /**
- * Legacy Artisan Craft items retired in saveVersion 6, mapped 1:1 to their base
- * core-material recipe inputs for lossless migration of live saves and D1 offers.
+ * Legacy Artisan Craft items (retired in saveVersion 6) and Animal Feed (retired in
+ * saveVersion 7), mapped 1:1 to their base material inputs for lossless migration of
+ * live saves, crates, and historical D1 barter offers.
  */
 export const RETIRED_ARTISAN_CRAFT_REFUNDS: Readonly<Record<string, ItemBag>> = {
   WOOD_CRATE: { MILLED_LUMBER: 1, WOOD: 2 },
@@ -112,6 +112,7 @@ export const RETIRED_ARTISAN_CRAFT_REFUNDS: Readonly<Record<string, ItemBag>> = 
   GARDEN_STATUE: { CUT_STONE: 4, MILLED_LUMBER: 1 },
   WOOL_SWEATER: { WOVEN_CLOTH: 2 },
   FRONTIER_CLOAK: { WOVEN_CLOTH: 2, WOOL: 2 },
+  ANIMAL_FEED: { WHEAT: 2 },
 };
 
 export function isRetiredArtisanCraftId(value: unknown): value is keyof typeof RETIRED_ARTISAN_CRAFT_REFUNDS {
@@ -315,17 +316,6 @@ export const ITEM_DEFINITIONS: Readonly<
     pantryRations: 0,
     carryModelId: 'carry_flour_sack',
     usageHint: 'Used in Bakery & Smokehouse recipes',
-  },
-  ANIMAL_FEED: {
-    id: 'ANIMAL_FEED',
-    displayName: 'Animal Feed',
-    category: 'MILL_GOOD',
-    depot: 'GRANARY_BARN',
-    unlockTownHallLevel: 3,
-    tradePoints: 2,
-    pantryRations: 0,
-    carryModelId: 'carry_feed_sack',
-    usageHint: 'Refills Livestock Troughs & breeding',
   },
 
   // ---------------- INVENTORY BAG: SPECIALTY CROPS & FISH ----------------
@@ -758,39 +748,44 @@ export function subtractSeedFromPouch(
 }
 
 // ===========================================================================
-// EXPANDED RPG SLOT GRID INVENTORY (SEEDS, FLOUR, COOKING MATERIALS & MEALS)
+// EXPANDED RPG SLOT GRID INVENTORY (INGREDIENTS & MEALS; SEEDS DECOUPLED)
 // ===========================================================================
 
-export const RPG_INVENTORY_BULK_STACK_SIZE = 40;
-export const RPG_INVENTORY_STANDARD_STACK_SIZE = 20;
-/** Legacy default stack size constant (meals & meats = 20). */
+export const SEED_POUCH_MAX_PER_VARIETY = 999;
+export const RPG_INVENTORY_BULK_STACK_SIZE = 100;
+export const RPG_INVENTORY_STANDARD_STACK_SIZE = 50;
+/** Legacy default stack size constant (processed goods & meals = 50). */
 export const RPG_INVENTORY_STACK_SIZE = RPG_INVENTORY_STANDARD_STACK_SIZE;
-export const MAX_TH_RPG_INVENTORY_SLOTS = 30;
-export const MAX_RPG_INVENTORY_SLOTS = 54;
+export const MAX_TH_RPG_INVENTORY_SLOTS = 36;
+export const MAX_RPG_INVENTORY_SLOTS = 60;
 export const RPG_INVENTORY_MAX_SLOTS = MAX_RPG_INVENTORY_SLOTS;
 
 export const RPG_INVENTORY_SLOT_CHECKPOINTS = [
-  { townHallLevel: 1, slots: 12 },
-  { townHallLevel: 2, slots: 14 },
-  { townHallLevel: 3, slots: 16 },
-  { townHallLevel: 4, slots: 18 },
-  { townHallLevel: 5, slots: 20 },
-  { townHallLevel: 6, slots: 22 },
-  { townHallLevel: 7, slots: 24 },
-  { townHallLevel: 8, slots: 26 },
-  { townHallLevel: 9, slots: 28 },
-  { townHallLevel: 10, slots: 30 },
+  { townHallLevel: 1, slots: 16 },
+  { townHallLevel: 2, slots: 18 },
+  { townHallLevel: 3, slots: 20 },
+  { townHallLevel: 4, slots: 22 },
+  { townHallLevel: 5, slots: 25 },
+  { townHallLevel: 6, slots: 27 },
+  { townHallLevel: 7, slots: 29 },
+  { townHallLevel: 8, slots: 32 },
+  { townHallLevel: 9, slots: 34 },
+  { townHallLevel: 10, slots: 36 },
 ] as const;
 
 const BULK_STACK_INGREDIENT_SET = new Set<StorableItemId>([
   'FLOUR',
-  'ANIMAL_FEED',
   'CORN',
   'CARROT',
   'POTATO',
   'CABBAGE',
   'PUMPKIN',
   'EGG',
+  'MILK',
+  'FISH',
+  'CHICKEN_MEAT',
+  'BEEF',
+  'PORK',
 ]);
 
 export function rpgInventorySlotCapForTownHall(thLevel: number): number {
@@ -907,10 +902,25 @@ export function rpgInventoryStackSizeFor(
     | { readonly kind: 'seed'; readonly seedId: SeedItemId }
     | { readonly kind: 'item' | 'ingredient' | 'food'; readonly itemId: StorableItemId },
 ): number {
-  if (target.kind === 'seed') return RPG_INVENTORY_BULK_STACK_SIZE;
+  if (target.kind === 'seed') return SEED_POUCH_MAX_PER_VARIETY;
   return BULK_STACK_INGREDIENT_SET.has(target.itemId)
     ? RPG_INVENTORY_BULK_STACK_SIZE
     : RPG_INVENTORY_STANDARD_STACK_SIZE;
+}
+
+/** O(1) slot count delta when a non-core RPG bag item changes quantity. */
+export function rpgSlotDeltaForQtyChange(
+  itemId: StorableItemId,
+  prevQty: number,
+  nextQty: number,
+): number {
+  if (!isRpgInventoryItem(itemId)) return 0;
+  const stackSize = BULK_STACK_INGREDIENT_SET.has(itemId)
+    ? RPG_INVENTORY_BULK_STACK_SIZE
+    : RPG_INVENTORY_STANDARD_STACK_SIZE;
+  const prevSlots = prevQty > 0 ? Math.ceil(prevQty / stackSize) : 0;
+  const nextSlots = nextQty > 0 ? Math.ceil(nextQty / stackSize) : 0;
+  return nextSlots - prevSlots;
 }
 
 export function rpgInventoryCategoryForItem(itemId: StorableItemId): RpgInventoryCategory {
@@ -1002,7 +1012,7 @@ export function buildRpgInventorySlots(
   thLevel?: number,
   slotCapOverride?: number,
 ): readonly RpgInventorySlot[] {
-  const { inventory, seedPouch } = splitInventoryAndSeeds(
+  const { inventory } = splitInventoryAndSeeds(
     first as Readonly<Record<string, number | undefined>> | undefined,
     second as Readonly<Record<string, number | undefined>> | undefined,
   );
@@ -1010,24 +1020,8 @@ export function buildRpgInventorySlots(
   const filled: RpgInventoryFilledSlot[] = [];
   let slotIndex = 0;
 
-  // 1. Seeds
-  for (const seedId of ALL_SEED_IDS) {
-    let rem = getSeedCount(seedPouch, seedId);
-    const maxStack = rpgInventoryStackSizeFor({ kind: 'seed', seedId });
-    while (rem > 0) {
-      const qty = Math.min(maxStack, rem);
-      filled.push({
-        slotIndex: slotIndex++,
-        kind: 'seed',
-        seedId,
-        quantity: qty,
-        maxStack,
-      });
-      rem -= qty;
-    }
-  }
-
-  // 2. Cooking & Mill Ingredients (Flour, Animal Feed, Specialty Crops, Fish, Animal/Dairy)
+  // Seeds live in the decoupled Seed Pouch (`0` RPG Bag slots).
+  // 1. Cooking & Mill Ingredients (Flour, Specialty Crops, Fish, Animal/Dairy)
   for (const itemId of ALL_RPG_INVENTORY_INGREDIENT_IDS) {
     let rem = getItemCount(inventory, itemId);
     const maxStack = rpgInventoryStackSizeFor({ kind: 'ingredient', itemId });
@@ -1044,7 +1038,7 @@ export function buildRpgInventorySlots(
     }
   }
 
-  // 3. Cooked Meals & Aged Cheese
+  // 2. Cooked Meals & Aged Cheese
   for (const itemId of ALL_EDIBLE_ITEM_IDS) {
     let rem = getItemCount(inventory, itemId);
     const maxStack = rpgInventoryStackSizeFor({ kind: 'food', itemId });
@@ -1100,17 +1094,15 @@ export function buildRpgInventorySlots(
   return slots;
 }
 
+/**
+ * Counts RPG Bag slots occupied by non-core Ingredients and Meals.
+ * Seeds live in the decoupled Seed Pouch (`0` RPG Bag slots).
+ */
 export function countUsedRpgInventorySlots(
-  seedPouch: SeedPouch | undefined,
+  _seedPouch: SeedPouch | undefined,
   inventory: ItemBag | undefined,
 ): number {
   let used = 0;
-  for (const seedId of ALL_SEED_IDS) {
-    const qty = getSeedCount(seedPouch, seedId);
-    if (qty > 0) {
-      used += Math.ceil(qty / rpgInventoryStackSizeFor({ kind: 'seed', seedId }));
-    }
-  }
   for (const itemId of ALL_RPG_INVENTORY_STORABLE_IDS) {
     const qty = getItemCount(inventory, itemId);
     if (qty > 0) {
@@ -1122,9 +1114,7 @@ export function countUsedRpgInventorySlots(
 
 /**
  * Returns the exact maximum units of `target` that can be added to the RPG Inventory Bag
- * without exceeding `effectiveSlotCap` (pass either `thLevel` or explicit `slotCap`).
- * If `partialStackOnly` is true (used by Barn Hauler), only fills remaining space in an
- * existing partial stack and never consumes an empty slot.
+ * (or decoupled Seed Pouch, capped at `SEED_POUCH_MAX_PER_VARIETY` per variety).
  */
 export function maxAddableToRpgInventory(
   seedPouch: SeedPouch | undefined,
@@ -1137,16 +1127,15 @@ export function maxAddableToRpgInventory(
 ): number {
   if (target.kind === 'seed') {
     if (!isValidSeedItemId(target.seedId)) return 0;
-  } else {
-    if (!isValidStorableItemId(target.itemId)) return 0;
-    if (!isRpgInventoryItem(target.itemId)) return Number.MAX_SAFE_INTEGER;
+    const curSeedQty = getSeedCount(seedPouch, target.seedId);
+    if (opts?.partialStackOnly) return curSeedQty > 0 ? Math.max(0, SEED_POUCH_MAX_PER_VARIETY - curSeedQty) : 0;
+    return Math.max(0, SEED_POUCH_MAX_PER_VARIETY - curSeedQty);
   }
+  if (!isValidStorableItemId(target.itemId)) return 0;
+  if (!isRpgInventoryItem(target.itemId)) return Number.MAX_SAFE_INTEGER;
 
   const stackSize = rpgInventoryStackSizeFor(target);
-  const curQty =
-    target.kind === 'seed'
-      ? getSeedCount(seedPouch, target.seedId)
-      : getItemCount(inventory, target.itemId);
+  const curQty = getItemCount(inventory, target.itemId);
   const rem = curQty % stackSize;
   const partialRemainderRoom = rem > 0 ? stackSize - rem : 0;
   if (opts?.partialStackOnly && partialRemainderRoom === 0) {

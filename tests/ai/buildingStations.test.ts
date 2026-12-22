@@ -461,7 +461,7 @@ describe('Smart Dynamic Farm, Livestock, Scaffold Perimeter & Spectator Planners
     }
   });
 
-  it('scales getDynamicLivestockStations across 8x8, 10x10, and 12x12 pens and adds feed_trough whenever troughFeed > 0', () => {
+  it('scales getDynamicLivestockStations cleanly across compact 8x8 (Lv.1–4) and 10x10 (Lv.5–10) pens', () => {
     const livestockTypes = ALL_BUILDING_TYPES.filter((t) => isLivestockBuildingType(t));
     expect(livestockTypes).toHaveLength(4);
 
@@ -471,28 +471,21 @@ describe('Smart Dynamic Farm, Livestock, Scaffold Perimeter & Spectator Planners
         for (const rotated of [false, true]) {
           const basePen = mockBuilding(type, level, rotated);
 
-          // Empty trough -> 2 paddock 'tend' stations only
-          const emptyStations = getDynamicLivestockStations({
+          const pen: PlacedBuilding = {
             ...basePen,
-            livestock: { ...createStarterLivestockPen('SHEEP'), troughFeed: 0 },
-          });
-          expect(emptyStations).toHaveLength(2);
-          expect(emptyStations.every((s) => s.action === 'tend')).toBe(true);
-          for (const st of emptyStations) {
+            livestock: createStarterLivestockPen('SHEEP'),
+          };
+          const stations = getDynamicLivestockStations(pen);
+          expect(stations).toHaveLength(3);
+          expect(stations.filter((s) => s.action === 'feed_trough')).toHaveLength(1);
+          expect(stations.filter((s) => s.action === 'tend')).toHaveLength(2);
+          for (const st of stations) {
             expect(isWorldPointInsideBuildingPlot(basePen, st.x, st.z, 0.30)).toBe(true);
           }
 
-          // Stocked trough -> species-accurate 'feed_trough' facing each pen's real 3D Trough_Feed mesh + 2 paddock 'tend' stations
-          const fedPen: PlacedBuilding = {
-            ...basePen,
-            livestock: { ...createStarterLivestockPen('SHEEP'), troughFeed: 6 },
-          };
-          const fedStations = getDynamicLivestockStations(fedPen);
-          expect(fedStations).toHaveLength(3);
-          expect(fedStations.filter((s) => s.action === 'feed_trough')).toHaveLength(1);
-          expect(fedStations.filter((s) => s.action === 'tend')).toHaveLength(2);
-
-          const troughSt = fedStations.find((s) => s.action === 'feed_trough')!;
+          const troughSt = stations.find((s) => s.action === 'feed_trough')!;
+          const fedPen = pen;
+          const fedStations = stations;
           const fw = buildingFootprintWidth(fedPen);
           const fh = buildingFootprintHeight(fedPen);
           const cx = (fedPen.microCol + fw * 0.5) * CELL_WORLD_SIZE;
@@ -500,7 +493,7 @@ describe('Smart Dynamic Farm, Livestock, Scaffold Perimeter & Spectator Planners
           if (!rotated) {
             if (type === 'CHICKEN_COOP' || type === 'PIG_PEN') {
               // West grain feeder / slop trough (-X)
-              expect(troughSt.lookX).toBeLessThan(troughSt.x - 0.4);
+              expect(troughSt.lookX).toBeLessThan(troughSt.x - 0.35);
             } else {
               // North fodder bunk / NW hay-manger (-Z)
               expect(troughSt.lookZ).toBeLessThan(troughSt.z - 0.4);
@@ -526,7 +519,7 @@ describe('Smart Dynamic Farm, Livestock, Scaffold Perimeter & Spectator Planners
       // Verify trough station scales outward cleanly across 8x8 (Lv.1-3) -> 10x10 (Lv.4-5) -> 12x12 (Lv.6-10)
       expect(troughOffsetsByFootprint.get(8)).toBeDefined();
       expect(troughOffsetsByFootprint.get(10)).toBeGreaterThan(troughOffsetsByFootprint.get(8)!);
-      expect(troughOffsetsByFootprint.get(12)).toBeGreaterThan(troughOffsetsByFootprint.get(10)!);
+      expect(troughOffsetsByFootprint.get(12)).toBeUndefined();
     }
   });
 

@@ -466,18 +466,21 @@ describe('Master 97-GLB Building Architecture, Scale, Kinematics & Station Integ
           level: lv,
           livestock: {
             species: sp,
-            animals: [],
-            troughFeed: 4,
-            waterCurrent: 10,
+            cycleSecondsElapsed: 0,
+            yieldCycleCounter: 0,
           },
         };
         const cx = (pen.microCol + buildingFootprintWidth(pen) * 0.5) * CELL_WORLD_SIZE;
         const cz = (pen.microRow + buildingFootprintHeight(pen) * 0.5) * CELL_WORLD_SIZE;
         const troughSt = getDynamicLivestockStations(pen).find((s) => s.action === 'feed_trough')!;
         const layout = getSpeciesPenLayout(sp, tier);
+        const visScale = lv <= 3 ? 1 : lv === 4 ? 0.8 : lv === 5 ? 1 : 10 / 12;
         expect(
-          Math.hypot(troughSt.lookX - cx - layout.troughLookAt.x, troughSt.lookZ - cz - layout.troughLookAt.z),
-          `${bType} Lv.${lv} feed_trough lookAt matches getSpeciesPenLayout`,
+          Math.hypot(
+            troughSt.lookX - cx - layout.troughLookAt.x * visScale,
+            troughSt.lookZ - cz - layout.troughLookAt.z * visScale,
+          ),
+          `${bType} Lv.${lv} feed_trough lookAt matches scaled getSpeciesPenLayout`,
         ).toBeLessThanOrEqual(0.20);
       }
     }

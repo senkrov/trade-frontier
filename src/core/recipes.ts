@@ -15,10 +15,8 @@ export type WorkshopBuildingType =
   | 'STONEMASON';
 
 export type WorkshopRecipeId =
-  // Windmill (3)
+  // Windmill (1)
   | 'MILL_FLOUR'
-  | 'MILL_FEED_CARROT'
-  | 'MILL_FEED_CORN'
   // Bakery (5)
   | 'BAKE_BREAD'
   | 'BAKE_CARROT_CAKE'
@@ -82,28 +80,6 @@ export const WORKSHOP_RECIPES: Readonly<
     outputItem: 'FLOUR',
     baseOutputQty: 1,
     craftSeconds: 120, // 2m
-  },
-  MILL_FEED_CARROT: {
-    id: 'MILL_FEED_CARROT',
-    workshop: 'WINDMILL',
-    displayName: 'Mill Animal Feed',
-    unlockTownHallLevel: 3,
-    unlockBuildingLevel: 1,
-    inputs: { WHEAT: 2 },
-    outputItem: 'ANIMAL_FEED',
-    baseOutputQty: 3,
-    craftSeconds: 150, // 2.5m — 2 Wheat -> 3 Animal Feed complements Bread baking
-  },
-  MILL_FEED_CORN: {
-    id: 'MILL_FEED_CORN',
-    workshop: 'WINDMILL',
-    displayName: 'Corn Pasture Feed',
-    unlockTownHallLevel: 4,
-    unlockBuildingLevel: 2,
-    inputs: { CORN: 1 },
-    outputItem: 'ANIMAL_FEED',
-    baseOutputQty: 6,
-    craftSeconds: 180, // 3m
   },
 
   // ---------------- BAKERY ----------------
@@ -294,6 +270,18 @@ export const ALL_WORKSHOP_RECIPE_IDS: readonly WorkshopRecipeId[] = Object.keys(
 export function isValidWorkshopRecipeId(value: unknown): value is WorkshopRecipeId {
   return typeof value === 'string' && Object.hasOwn(WORKSHOP_RECIPES, value);
 }
+
+/**
+ * Default Standing Order recipes enabled automatically on newly placed and v6→v7 migrated
+ * core refineries so raw Wood, Stone, and Wool flow smoothly into refined materials.
+ */
+export const DEFAULT_STANDING_RECIPE_BY_WORKSHOP: Readonly<
+  Partial<Record<WorkshopBuildingType, WorkshopRecipeId>>
+> = {
+  SAWMILL: 'SAW_MILLED_LUMBER',
+  STONEMASON: 'CARVE_CUT_STONE',
+  LOOM: 'WEAVE_CLOTH',
+};
 
 export function getRecipesForWorkshop(
   workshop: WorkshopBuildingType,

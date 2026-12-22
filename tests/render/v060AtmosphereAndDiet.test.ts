@@ -62,8 +62,8 @@ function readGlbJsonAndBin(absPath: string): {
 }
 
 describe('v0.6.0 GLB mesh diet, packed BVH AO & living-world atmosphere', () => {
-  it('keeps TRADE_FRONTIER_VERSION aligned with the 1.0.x Homestead Economy release line', () => {
-    expect(TRADE_FRONTIER_VERSION).toMatch(/^1\.0\.\d+$/);
+  it('keeps TRADE_FRONTIER_VERSION aligned with the 1.1.x Homestead Overhaul release line', () => {
+    expect(TRADE_FRONTIER_VERSION).toMatch(/^1\.1\.\d+$/);
   });
 
   it('keeps Build Drawer role summaries aligned with Lv.1 Cottage residents and weightless v6 crafts, and orders every tab by unlock TH level', () => {

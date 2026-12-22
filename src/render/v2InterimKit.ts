@@ -6,12 +6,12 @@ import {
   buildingFootprintWidth,
   doesWallConnectTo,
   getResolvedPathAt,
+  herdCountForPenLevel,
   isLivestockBuildingType,
+  livestockPenVisualScaleForLevel,
   type BuildingType,
   type GroundObstacleKind,
-  type LivestockAnimal,
   type LivestockSpecies,
-  type LivestockStage,
   type MicroBounds,
   type PathType,
   type PlacedBuilding,
@@ -82,7 +82,6 @@ interface SheepAgent {
   readonly pastureBuildingId: string;
   readonly animalId: string;
   readonly species: LivestockSpecies;
-  stage: LivestockStage;
   readonly modelKey: string;
   readonly hasDedicatedModel: boolean;
   readonly slotIndex: number;
@@ -95,8 +94,7 @@ interface SheepAgent {
   targetScaleY: number;
   targetScaleZ: number;
   pastureTier: number;
-  troughFeed: number;
-  atTrough: boolean;
+  pastureVisualScale: number;
   pastureCenterX: number;
   pastureCenterZ: number;
   rotated: boolean;
@@ -187,12 +185,8 @@ export function hasDedicatedLivestockModel(
  */
 export function computeLivestockVisualProfile(
   species: LivestockSpecies,
-  stage: LivestockStage,
   hasDedicatedModel: boolean,
 ): LivestockVisualProfile {
-  const isBaby = stage === 'BABY';
-  const isReady = stage === 'READY_FOR_HARVEST';
-
   let scaleX = 1.0;
   let scaleY = 1.0;
   let scaleZ = 1.0;
@@ -201,93 +195,36 @@ export function computeLivestockVisualProfile(
   if (!hasDedicatedModel) {
     switch (species) {
       case 'CHICKEN':
-        if (isBaby) {
-          scaleX = 0.46;
-          scaleY = 0.50;
-          scaleZ = 0.46;
-          fallbackTint = { r: 0.97, g: 0.86, b: 0.36, a: 0.52 };
-        } else {
-          scaleX = 0.80;
-          scaleY = 0.88;
-          scaleZ = 0.78;
-          fallbackTint = { r: 0.84, g: 0.54, b: 0.30, a: 0.28 };
-        }
+        scaleX = 0.80;
+        scaleY = 0.88;
+        scaleZ = 0.78;
+        fallbackTint = { r: 0.84, g: 0.54, b: 0.30, a: 0.28 };
         break;
       case 'SHEEP':
-        if (isBaby) {
-          scaleX = 0.58;
-          scaleY = 0.56;
-          scaleZ = 0.56;
-          fallbackTint = { r: 0.99, g: 0.97, b: 0.91, a: 0.16 };
-        }
         break;
       case 'COW':
-        if (isBaby) {
-          scaleX = 0.70;
-          scaleY = 0.72;
-          scaleZ = 0.74;
-          fallbackTint = { r: 0.66, g: 0.47, b: 0.31, a: 0.38 };
-        } else {
-          scaleX = 1.24;
-          scaleY = 1.32;
-          scaleZ = 1.34;
-          fallbackTint = { r: 0.48, g: 0.31, b: 0.20, a: 0.42 };
-        }
+        scaleX = 1.24;
+        scaleY = 1.32;
+        scaleZ = 1.34;
+        fallbackTint = { r: 0.48, g: 0.31, b: 0.20, a: 0.42 };
         break;
       case 'PIG':
-        if (isBaby) {
-          scaleX = 0.54;
-          scaleY = 0.46;
-          scaleZ = 0.56;
-          fallbackTint = { r: 0.97, g: 0.75, b: 0.72, a: 0.52 };
-        } else {
-          scaleX = 0.96;
-          scaleY = 0.78;
-          scaleZ = 0.98;
-          fallbackTint = { r: 0.93, g: 0.66, b: 0.62, a: 0.48 };
-        }
+        scaleX = 0.96;
+        scaleY = 0.78;
+        scaleZ = 0.98;
+        fallbackTint = { r: 0.93, g: 0.66, b: 0.62, a: 0.48 };
         break;
     }
   }
 
-  // Gentle mature fullness for `READY_FOR_HARVEST` animals (never gaudy or neon)
-  if (isReady) {
-    scaleX *= 1.09;
-    scaleY *= 1.05;
-    scaleZ *= 1.09;
-  }
-
-  const baseSpeedMult =
+  const speedMult =
     species === 'CHICKEN' ? 1.14 : species === 'COW' ? 0.78 : species === 'PIG' ? 0.88 : 1.0;
-  const speedMult = isBaby
-    ? baseSpeedMult * 1.24
-    : isReady
-      ? baseSpeedMult * 0.86
-      : baseSpeedMult;
-
-  const hopHeight = isBaby
-    ? species === 'COW'
-      ? 0.048
-      : 0.058
-    : species === 'CHICKEN'
-      ? 0.044
-      : isReady
-        ? 0.028
-        : 0.032;
-
+  const hopHeight = species === 'CHICKEN' ? 0.044 : 0.032;
   const baseStrideFreq =
     species === 'CHICKEN' ? 1.42 : species === 'COW' ? 0.80 : species === 'PIG' ? 1.08 : 1.0;
-  const strideFreqMult = isBaby ? baseStrideFreq * 1.35 : baseStrideFreq;
-
-  const separation = isBaby
-    ? species === 'COW'
-      ? 0.56
-      : 0.46
-    : species === 'CHICKEN'
-      ? 0.48
-      : species === 'COW'
-        ? 0.82
-        : 0.64;
+  const strideFreqMult = baseStrideFreq;
+  const separation =
+    species === 'CHICKEN' ? 0.48 : species === 'COW' ? 0.82 : 0.64;
 
   return {
     scaleX,
@@ -1000,17 +937,30 @@ export class SheepFlockController {
     }
 
     const desiredKeys = new Set<string>();
+    const desiredHerds = new Map<string, { readonly id: string; readonly species: LivestockSpecies }[]>();
     for (const b of activePens.values()) {
-      const animals = b.livestock?.animals ?? [];
-      for (const a of animals) {
-        const modelKey = livestockModelIdFor(a.species, a.stage === 'BABY');
-        const hasDedicated = hasDedicatedLivestockModel(this.assets, modelKey);
-        desiredKeys.add(`${b.id}:${a.id}:${modelKey}:${hasDedicated ? 1 : 0}`);
+      const species: LivestockSpecies =
+        b.livestock?.species ??
+        (b.type === 'CHICKEN_COOP'
+          ? 'CHICKEN'
+          : b.type === 'COW_PASTURE'
+            ? 'COW'
+            : b.type === 'PIG_PEN'
+              ? 'PIG'
+              : 'SHEEP');
+      const count = herdCountForPenLevel(b.level);
+      const modelKey = livestockModelIdFor(species, false);
+      const hasDedicated = hasDedicatedLivestockModel(this.assets, modelKey);
+      const list: { readonly id: string; readonly species: LivestockSpecies }[] = [];
+      for (let i = 0; i < count; i += 1) {
+        const aid = `${species.toLowerCase()}_slot_${i}`;
+        list.push({ id: aid, species });
+        desiredKeys.add(`${b.id}:${aid}:${modelKey}:${hasDedicated ? 1 : 0}`);
       }
+      desiredHerds.set(b.id, list);
     }
 
     const keptByKey = new Map<string, SheepAgent>();
-    // Preserve previous in-pen pose if an animal matures (BABY -> ADULT) or promotes to a newly streamed GLB
     const prevPoseByAnimal = new Map<
       string,
       { readonly localX: number; readonly localZ: number; readonly facingY: number }
@@ -1036,11 +986,12 @@ export class SheepFlockController {
       const fh = buildingFootprintHeight(b);
       const cx = (b.microCol + fw * 0.5) * CELL_WORLD_SIZE;
       const cz = (b.microRow + fh * 0.5) * CELL_WORLD_SIZE;
-      const animals = b.livestock?.animals ?? [];
+      const visScale = livestockPenVisualScaleForLevel(b.level);
+      const herd = desiredHerds.get(b.id) ?? [];
       const placedLocal: { x: number; z: number }[] = [];
 
-      for (const a of animals) {
-        const modelKey = livestockModelIdFor(a.species, a.stage === 'BABY');
+      for (const a of herd) {
+        const modelKey = livestockModelIdFor(a.species, false);
         const hasDedicated = hasDedicatedLivestockModel(this.assets, modelKey);
         const existing = keptByKey.get(`${b.id}:${a.id}:${modelKey}:${hasDedicated ? 1 : 0}`);
         if (existing) {
@@ -1048,28 +999,19 @@ export class SheepFlockController {
         }
       }
 
-      for (let i = 0; i < animals.length; i += 1) {
-        const a = animals[i]!;
-        const modelKey = livestockModelIdFor(a.species, a.stage === 'BABY');
+      for (let i = 0; i < herd.length; i += 1) {
+        const a = herd[i]!;
+        const modelKey = livestockModelIdFor(a.species, false);
         const hasDedicated = hasDedicatedLivestockModel(this.assets, modelKey);
         const existing = keptByKey.get(`${b.id}:${a.id}:${modelKey}:${hasDedicated ? 1 : 0}`);
         const tier = buildingTierForLevel(b.level);
-        const troughFeed = b.livestock?.troughFeed ?? 0;
         if (existing) {
-          existing.stage = a.stage;
-          existing.troughFeed = troughFeed;
-          if (troughFeed <= 0) {
-            existing.atTrough = false;
-          }
-          const profile = computeLivestockVisualProfile(
-            existing.species,
-            a.stage,
-            existing.hasDedicatedModel,
-          );
-          existing.targetScaleX = profile.scaleX * existing.scaleJitter;
-          existing.targetScaleY = profile.scaleY * existing.scaleJitter;
-          existing.targetScaleZ = profile.scaleZ * existing.scaleJitter;
+          const profile = computeLivestockVisualProfile(existing.species, existing.hasDedicatedModel);
+          existing.targetScaleX = profile.scaleX * existing.scaleJitter * visScale;
+          existing.targetScaleY = profile.scaleY * existing.scaleJitter * visScale;
+          existing.targetScaleZ = profile.scaleZ * existing.scaleJitter * visScale;
           existing.pastureTier = tier;
+          existing.pastureVisualScale = visScale;
           existing.pastureCenterX = cx;
           existing.pastureCenterZ = cz;
           existing.rotated = b.rotated;
@@ -1081,7 +1023,13 @@ export class SheepFlockController {
           );
           existing.localX = clamped.x;
           existing.localZ = clamped.z;
-          const world = this.localToWorld(cx, cz, b.rotated, existing.localX, existing.localZ);
+          const world = this.localToWorld(
+            cx,
+            cz,
+            b.rotated,
+            existing.localX * visScale,
+            existing.localZ * visScale,
+          );
           existing.baseElev = evaluateTerrainElevation(state.ponds, world.x, world.z, bounds);
           existing.worldX = world.x;
           existing.worldZ = world.z;
@@ -1097,6 +1045,7 @@ export class SheepFlockController {
             i,
             cx,
             cz,
+            visScale,
             placedLocal,
             prevPose,
           );
@@ -1187,27 +1136,27 @@ export class SheepFlockController {
   private spawnSingleAnimal(
     state: TownState,
     b: PlacedBuilding,
-    animal: LivestockAnimal,
+    animal: { readonly id: string; readonly species: LivestockSpecies },
     bounds: MicroBounds,
     slotIndex: number,
     cx: number,
     cz: number,
+    visScale: number,
     occupied: readonly { readonly x: number; readonly z: number }[],
     prevPose?: { readonly localX: number; readonly localZ: number; readonly facingY: number },
   ): SheepAgent {
     const i = slotIndex;
-    const isBaby = animal.stage === 'BABY';
-    const modelId = livestockModelIdFor(animal.species, isBaby);
+    const modelId = livestockModelIdFor(animal.species, false);
     const hasDedicated = hasDedicatedLivestockModel(this.assets, modelId);
     const seed = b.microRow * 97 + b.microCol * 53 + i * 19;
     const rig = this.kit.createLivestockRig(modelId, this.assets);
-    const profile = computeLivestockVisualProfile(animal.species, animal.stage, hasDedicated);
+    const profile = computeLivestockVisualProfile(animal.species, hasDedicated);
     const scaleJitter = hasDedicated
       ? 0.96 + deterministicUnit(seed, i, 17) * 0.08
       : 0.95 + deterministicUnit(seed, i, 17) * 0.10;
-    const sx = profile.scaleX * scaleJitter;
-    const sy = profile.scaleY * scaleJitter;
-    const sz = profile.scaleZ * scaleJitter;
+    const sx = profile.scaleX * scaleJitter * visScale;
+    const sy = profile.scaleY * scaleJitter * visScale;
+    const sz = profile.scaleZ * scaleJitter * visScale;
     rig.root.scale.set(sx, sy, sz);
 
     const ownedMaterials = profile.fallbackTint
@@ -1215,11 +1164,10 @@ export class SheepFlockController {
       : [];
 
     const tier = buildingTierForLevel(b.level);
-    const troughFeed = b.livestock?.troughFeed ?? 0;
     const spot = prevPose
       ? this.clampToPasturePen(prevPose.localX, prevPose.localZ, tier, animal.species)
       : this.pickSeparatedPastureSpot(seed, occupied, tier, animal.species, profile.separation);
-    const world = this.localToWorld(cx, cz, b.rotated, spot.x, spot.z);
+    const world = this.localToWorld(cx, cz, b.rotated, spot.x * visScale, spot.z * visScale);
     const groundY = evaluateTerrainElevation(state.ponds, world.x, world.z, bounds);
     rig.root.position.set(world.x, groundY, world.z);
     const yaw = prevPose ? prevPose.facingY : deterministicUnit(i, seed, 29) * Math.PI * 2;
@@ -1251,7 +1199,6 @@ export class SheepFlockController {
       pastureBuildingId: b.id,
       animalId: animal.id,
       species: animal.species,
-      stage: animal.stage,
       modelKey: modelId,
       hasDedicatedModel: hasDedicated,
       slotIndex,
@@ -1264,8 +1211,7 @@ export class SheepFlockController {
       targetScaleY: sy,
       targetScaleZ: sz,
       pastureTier: tier,
-      troughFeed,
-      atTrough: false,
+      pastureVisualScale: visScale,
       pastureCenterX: cx,
       pastureCenterZ: cz,
       rotated: b.rotated,
@@ -1367,45 +1313,20 @@ export class SheepFlockController {
 
   private pickPastureTargetForSheep(
     s: SheepAgent,
-  ): { readonly x: number; readonly z: number; readonly atTrough: boolean } {
+  ): { readonly x: number; readonly z: number } {
     const others: { x: number; z: number }[] = [];
     for (const o of this.sheep) {
       if (o === s || o.pastureBuildingId !== s.pastureBuildingId) continue;
       others.push({ x: o.localX, z: o.localZ });
     }
-    const profile = computeLivestockVisualProfile(s.species, s.stage, s.hasDedicatedModel);
-
-    // When feed is stocked in the trough, occasionally (~38%) guide animals to visit the feed trough apron
-    if (s.troughFeed > 0) {
-      const troughRoll = deterministicUnit(s.seed, s.slotIndex + 11, 193);
-      if (troughRoll < 0.38) {
-        const layout = getSpeciesPenLayout(s.species, s.pastureTier);
-        for (let k = 0; k < 6; k += 1) {
-          const jx = (deterministicUnit(s.seed + k * 7, k, 211) - 0.5) * 0.56;
-          const jz = (deterministicUnit(k, s.seed + k * 11, 223) - 0.5) * 0.56;
-          const tx = layout.troughApron.x + jx;
-          const tz = layout.troughApron.z + jz;
-          if (!this.isInsidePastureOpenPen(tx, tz, s.pastureTier, s.species)) continue;
-          let minSep = Infinity;
-          for (const p of others) {
-            const d = Math.hypot(tx - p.x, tz - p.z);
-            if (d < minSep) minSep = d;
-          }
-          if (minSep >= profile.separation * 0.9) {
-            return { x: tx, z: tz, atTrough: true };
-          }
-        }
-      }
-    }
-
-    const spot = this.pickSeparatedPastureSpot(
+    const profile = computeLivestockVisualProfile(s.species, s.hasDedicatedModel);
+    return this.pickSeparatedPastureSpot(
       s.seed,
       others,
       s.pastureTier,
       s.species,
       profile.separation,
     );
-    return { x: spot.x, z: spot.z, atTrough: false };
   }
 
   private localToWorld(
@@ -1419,30 +1340,15 @@ export class SheepFlockController {
     return { x: cx + lz, z: cz - lx };
   }
 
-  public update(dtSeconds: number, elapsedSec: number, state: TownState): void {
+  public update(dtSeconds: number, elapsedSec: number, _state: TownState): void {
     const dt = Math.min(0.1, Math.max(0, dtSeconds));
-    let troughFeedByPen: Map<string, number> | null = null;
-    if (this.sheep.length > 0) {
-      troughFeedByPen = new Map<string, number>();
-      for (let i = 0; i < state.tiles.length; i += 1) {
-        const b = state.tiles[i]!.building;
-        if (b && b.livestock) {
-          troughFeedByPen.set(b.id, b.livestock.troughFeed);
-        }
-      }
-    }
 
     for (const s of this.sheep) {
-      if (troughFeedByPen && troughFeedByPen.has(s.pastureBuildingId)) {
-        s.troughFeed = troughFeedByPen.get(s.pastureBuildingId)!;
-        if (s.troughFeed <= 0) s.atTrough = false;
-      }
-      const hasFeed = s.troughFeed > 0;
-      const feedPaceMult = hasFeed ? 1.0 : 0.82;
+      const feedPaceMult = 1.0;
       s.tendedTimer = Math.max(0, s.tendedTimer - dt);
       const isTended = s.tendedTimer > 0;
-      const isBaby = s.stage === 'BABY';
-      const profile = computeLivestockVisualProfile(s.species, s.stage, s.hasDedicatedModel);
+      const isBaby = false;
+      const profile = computeLivestockVisualProfile(s.species, s.hasDedicatedModel);
       const minSep = profile.separation;
 
       let sepX = 0;
@@ -1501,13 +1407,13 @@ export class SheepFlockController {
           const dist = Math.hypot(dx, dz);
           if (dist < 0.1 || s.modeTimer <= 0) {
             const roll = deterministicUnit(s.seed, Math.floor(elapsedSec) + 5, 113);
-            if (!s.atTrough && roll < (isBaby ? 0.30 : 0.22)) {
+            if (roll < 0.22) {
               s.mode = 'BLEAT_LOOK';
               s.modeTimer = 1.4 + deterministicUnit(s.seed, 9, 137) * 0.8;
               s.bleatSide = s.seed % 2 === 0 ? 1 : -1;
             } else {
               s.mode = 'GRAZE';
-              s.modeTimer = (isBaby ? 1.9 : 2.6) + roll * (hasFeed ? 3.5 : 4.2);
+              s.modeTimer = 2.6 + roll * 3.5;
             }
             s.modeElapsed = 0;
             s.seed += 11;
@@ -1578,14 +1484,13 @@ export class SheepFlockController {
               s.mode = 'BLEAT_LOOK';
               s.modeTimer = 1.35 + deterministicUnit(s.seed, 7, 149) * 0.85;
               s.bleatSide = s.seed % 2 === 0 ? 1 : -1;
-            } else if (s.mode === 'GRAZE' && roll < (hasFeed ? 0.48 : 0.56)) {
+            } else if (s.mode === 'GRAZE' && roll < 0.48) {
               s.mode = 'IDLE';
-              s.modeTimer = (isBaby ? 1.1 : 1.6) + deterministicUnit(s.seed, 3, 131) * (hasFeed ? 1.6 : 2.3);
+              s.modeTimer = 1.6 + deterministicUnit(s.seed, 3, 131) * 1.6;
             } else {
               const next = this.pickPastureTargetForSheep(s);
               s.targetX = next.x;
               s.targetZ = next.z;
-              s.atTrough = next.atTrough;
               s.mode = 'WALK';
               s.modeTimer = 5.2;
             }
@@ -1594,21 +1499,9 @@ export class SheepFlockController {
           }
 
           if (s.mode === 'GRAZE') {
-            if (s.atTrough && hasFeed) {
-              const layout = getSpeciesPenLayout(s.species, s.pastureTier);
-              const tdx = layout.troughLookAt.x - s.localX;
-              const tdz = layout.troughLookAt.z - s.localZ;
-              if (tdx * tdx + tdz * tdz > 1e-4) {
-                const wDx = s.rotated ? tdz : tdx;
-                const wDz = s.rotated ? -tdx : tdz;
-                const desiredYaw = Math.atan2(wDx, wDz);
-                const diff = sheepWrapAngle(desiredYaw - s.facingY);
-                s.facingY = sheepWrapAngle(s.facingY + diff * sheepExpAlpha(4.2, dt));
-              }
-            }
-            const nibbleFreq = s.species === 'CHICKEN' ? 7.8 : isBaby ? 6.4 : 5.2;
+            const nibbleFreq = s.species === 'CHICKEN' ? 7.8 : 5.2;
             const nibble = Math.sin(elapsedSec * nibbleFreq + s.seed) * 0.085;
-            targetHeadPitch = (s.atTrough && s.species !== 'CHICKEN' ? 0.44 : 0.62) + nibble;
+            targetHeadPitch = 0.62 + nibble;
             targetHeadYaw = Math.sin(elapsedSec * 0.9 + s.seed) * 0.1;
 
             if (s.species === 'CHICKEN') {
@@ -1620,7 +1513,7 @@ export class SheepFlockController {
               targetTailPitch = -0.05 + Math.abs(Math.sin(elapsedSec * 2.6 + s.seed)) * 0.06;
             } else if (s.species === 'PIG') {
               // Happy rapid curly-tail wiggle while rooting/feeding
-              targetTailWag = Math.sin(elapsedSec * (s.atTrough ? 10.4 : 7.8) + s.seed) * 0.28;
+              targetTailWag = Math.sin(elapsedSec * 7.8 + s.seed) * 0.28;
               targetTailPitch = Math.sin(elapsedSec * 5.2 + s.seed) * 0.08;
             } else {
               targetTailWag = Math.sin(elapsedSec * 6.0 + s.seed) * 0.18;
@@ -1686,8 +1579,8 @@ export class SheepFlockController {
         s.pastureCenterX,
         s.pastureCenterZ,
         s.rotated,
-        s.localX,
-        s.localZ,
+        s.localX * s.pastureVisualScale,
+        s.localZ * s.pastureVisualScale,
       );
       s.worldX = world.x;
       s.worldZ = world.z;

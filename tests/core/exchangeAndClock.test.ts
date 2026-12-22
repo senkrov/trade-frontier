@@ -29,8 +29,8 @@ function okState(res: EngineActionResult): TownState {
 }
 
 describe('v2.0 Authoritative 32-Good Barter Math, Unbounded Event-Stepped Clock & World Clock', () => {
-  it('conserves exact integer Trade Points across all 32×31 distinct storable item pairs', () => {
-    expect(ALL_TRADABLE_ITEMS.length).toBe(32);
+  it('conserves exact integer Trade Points across all 31×30 distinct storable item pairs', () => {
+    expect(ALL_TRADABLE_ITEMS.length).toBe(31);
     expect(tradePointsForItem('WOOD')).toBe(ITEM_DEFINITIONS.WOOD.tradePoints);
     expect(tradePointsForItem('STONE')).toBe(ITEM_DEFINITIONS.STONE.tradePoints);
     expect(tradePointsForItem('WHEAT')).toBe(ITEM_DEFINITIONS.WHEAT.tradePoints);

@@ -43,11 +43,6 @@ import {
   type StorableItemId,
 } from './items';
 import {
-  createLivestockAnimal,
-  penMaxAnimalsForLevel,
-  penMaxTroughFeedForLevel,
-} from './livestock';
-import {
   expandTownMapForLevel,
   generateInitialTownState,
   isOuterRimCoord,
@@ -319,7 +314,6 @@ const CONSTRUCTION_SANDBOX_BAG: ItemBag = {
   CORN: 50000,
   CABBAGE: 50000,
   PUMPKIN: 50000,
-  ANIMAL_FEED: 50000,
   EGG: 50000,
   WOOL: 50000,
   MILK: 50000,
@@ -642,26 +636,14 @@ function populatePresetFarmsAndPens(
       }
 
       if (isLivestockBuildingType(b.type) && b.livestock) {
-        const maxAnimals = penMaxAnimalsForLevel(b.level);
-        const targetCount = Math.min(maxAnimals, 3);
-        const animals = [...b.livestock.animals];
-        let serial = b.livestock.nextAnimalSerial;
-        while (animals.length < targetCount) {
-          animals.push(createLivestockAnimal(b.livestock.species, serial, 'ADULT'));
-          serial += 1;
-        }
         return {
           ...t,
           building: {
             ...b,
             livestock: {
-              ...b.livestock,
-              troughFeed: Math.min(
-                penMaxTroughFeedForLevel(b.level),
-                Math.max(12, Math.round(penMaxTroughFeedForLevel(b.level) * 0.65)),
-              ),
-              animals,
-              nextAnimalSerial: serial,
+              species: b.livestock.species,
+              cycleSecondsElapsed: 0,
+              yieldCycleCounter: 0,
             },
           },
         };
@@ -851,7 +833,6 @@ export function createDevPresetTownState(
         FLOUR: 36,
         CORN: 28,
         CARROT: 20,
-        ANIMAL_FEED: 40,
         EGG: 24,
         FISH: 8,
         BREAD: 10,
@@ -995,7 +976,6 @@ export function createDevPresetTownState(
       CARROT: 34,
       POTATO: 30,
       CABBAGE: 24,
-      ANIMAL_FEED: 70,
       EGG: 30,
       WOOL: 28,
       WOVEN_CLOTH: 18,

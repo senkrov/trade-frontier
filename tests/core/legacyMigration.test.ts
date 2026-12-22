@@ -190,14 +190,14 @@ describe('migrateLegacyStateToV5 (Lossless saveVersion 3 -> 5 & 4 -> 5 Migration
 
     const pasture = migrated.tiles.find((t) => t.building?.id === 'b_sp')?.building;
     expect(pasture?.type).toBe('SHEEP_PASTURE');
-    expect(pasture?.livestock?.animals.length).toBe(2);
-    expect(pasture?.livestock?.troughFeed).toBeGreaterThan(0);
+    expect(pasture?.livestock?.species).toBe('SHEEP');
+    expect(pasture?.livestock?.yieldCycleCounter).toBe(0);
 
     expect(migrated.ponds[0]?.fishAvailable).toBe(POND_MAX_FISH);
 
     const rawV5 = serializeTownState(migrated);
     expect(JSON.parse(rawV5).saveVersion).toBe(CURRENT_SAVE_VERSION);
-    expect(CURRENT_SAVE_VERSION).toBe(6);
+    expect(CURRENT_SAVE_VERSION).toBe(7);
     const ticked = applyElapsedTrueTime(migrated, migrated.lastTrueTimestampMillis + 3600_000);
     expect(ticked.ok).toBe(true);
   });

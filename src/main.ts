@@ -22,12 +22,10 @@ import {
   assignWorkers,
   batchTileItems,
   beginBuildPreview,
-  breedLivestockAnimal,
   buildCostFor,
   buildingFootprintHeight,
   buildingFootprintWidth,
   buildingMaxWorkers,
-  buyLivestockAnimal,
   calculateRpgInventorySlotCap,
   canAffordTownCost,
   canBranchPathFromTile,
@@ -48,6 +46,7 @@ import {
   describeTownAppetite,
   discardSeedItem,
   effectiveBuildingFootprintLevel,
+  executeCharterOrder,
   executeMerchantTrade,
   expandFarmBedsForLevel,
   farmMaxWaterForLevel,
@@ -64,7 +63,7 @@ import {
   getSeedCount,
   getTileAt,
   getTownHallLevel,
-  harvestReadyAnimal,
+  harvestAllFarmBeds,
   isDevMayorName,
   isDirectionalChainPathType,
   isMacroPlotAlignedBuilding,
@@ -84,15 +83,16 @@ import {
   moveBuilding,
   pathKey,
   placeTileItem,
+  plantAllFarmBeds,
   plantFarmBed,
   queueWorkshopRecipe,
-  refillLivestockTrough,
   refreshTravelingMerchantDev,
   removeTileItem,
   requestableItemDisplayName,
   seedWaterCost,
-  sellLivestockAnimal,
+  setFarmAutoReplant,
   setTownHallLevelDev,
+  setWorkshopStandingOrder,
   snapRoadCoord,
   startObstacleClear,
   startPondFill,
@@ -371,23 +371,13 @@ function hasSameVisualLayout(a: TownState, b: TownState): boolean {
         return false;
       }
     }
-    const aAnimals = ba.livestock?.animals ?? [];
-    const bAnimals = bb.livestock?.animals ?? [];
     if (
       (ba.waterCurrent ?? -1) !== (bb.waterCurrent ?? -1) ||
-      aAnimals.length !== bAnimals.length ||
-      (ba.livestock?.troughFeed ?? 0) !== (bb.livestock?.troughFeed ?? 0)
+      Boolean(ba.autoReplant) !== Boolean(bb.autoReplant) ||
+      (ba.standingRecipeId ?? null) !== (bb.standingRecipeId ?? null) ||
+      (ba.livestock?.yieldCycleCounter ?? -1) !== (bb.livestock?.yieldCycleCounter ?? -1)
     ) {
       return false;
-    }
-    for (let j = 0; j < aAnimals.length; j += 1) {
-      if (
-        aAnimals[j]!.id !== bAnimals[j]!.id ||
-        aAnimals[j]!.species !== bAnimals[j]!.species ||
-        aAnimals[j]!.stage !== bAnimals[j]!.stage
-      ) {
-        return false;
-      }
     }
   }
 
@@ -506,22 +496,22 @@ function applyLocalOptimisticAction(
       return demolishBuilding(state, action.row, action.col);
     case 'PLANT_FARM_BED':
       return plantFarmBed(state, action.row, action.col, action.bedIndex, action.seedId);
+    case 'PLANT_ALL_FARM_BEDS':
+      return plantAllFarmBeds(state, action.row, action.col, action.seedId);
+    case 'HARVEST_ALL_FARM_BEDS':
+      return harvestAllFarmBeds(state, action.row, action.col);
+    case 'SET_FARM_AUTO_REPLANT':
+      return setFarmAutoReplant(state, action.row, action.col, action.enabled);
     case 'UPROOT_FARM_BED':
       return uprootFarmBed(state, action.row, action.col, action.bedIndex);
     case 'COMPOST_ITEM':
       return compostInventoryItem(state, action.itemId, action.quantity);
     case 'DISCARD_SEED':
       return discardSeedItem(state, action.seedId, action.quantity);
-    case 'BUY_LIVESTOCK':
-      return buyLivestockAnimal(state, action.row, action.col);
-    case 'SELL_LIVESTOCK':
-      return sellLivestockAnimal(state, action.row, action.col, action.animalId);
-    case 'REFILL_TROUGH':
-      return refillLivestockTrough(state, action.row, action.col, action.quantity);
-    case 'BREED_LIVESTOCK':
-      return breedLivestockAnimal(state, action.row, action.col);
-    case 'HARVEST_ANIMAL':
-      return harvestReadyAnimal(state, action.row, action.col, action.animalId);
+    case 'SET_WORKSHOP_STANDING_ORDER':
+      return setWorkshopStandingOrder(state, action.row, action.col, action.recipeId);
+    case 'CLAIM_CHARTER_ORDER':
+      return executeCharterOrder(state, action.orderId);
     case 'QUEUE_WORKSHOP':
       return queueWorkshopRecipe(state, action.row, action.col, action.recipeId);
     case 'CANCEL_WORKSHOP':
@@ -574,7 +564,6 @@ function applyLocalOptimisticAction(
             STONE: 400,
             WHEAT: 60,
             FLOUR: 30,
-            ANIMAL_FEED: 40,
             BREAD: 10,
             MILLED_LUMBER: 100,
             CUT_STONE: 100,
@@ -683,15 +672,6 @@ async function bootstrap(): Promise<void> {
     audio.playSfx(id, { volume: att.volume * baseVolume, pan: att.pan, pitchMultiplier });
   }
 
-  function playLivestockSpeciesVoice(row: number, col: number): void {
-    const b = getTileAt(state, row, col)?.building;
-    const sp = b ? BUILDING_DEFINITIONS[b.type].blueprint.livestockSpecies : null;
-    if (sp === 'CHICKEN') audio.playSfx('animal_chicken');
-    else if (sp === 'SHEEP') audio.playSfx('animal_sheep');
-    else if (sp === 'COW') audio.playSfx('animal_cow');
-    else if (sp === 'PIG') audio.playSfx('animal_pig');
-  }
-
   function playActionSfx(action: TownActionRequest, prevState: TownState): void {
     switch (action.type) {
       case 'PLACE_BUILDING':
@@ -716,19 +696,18 @@ async function bootstrap(): Promise<void> {
         return;
       case 'COMPOST_ITEM':
       case 'DISCARD_SEED':
+      case 'SET_FARM_AUTO_REPLANT':
+      case 'SET_WORKSHOP_STANDING_ORDER':
         audio.playSfx('ui_tap');
         return;
-      case 'BUY_LIVESTOCK':
-        audio.playSfx('livestock_buy');
-        playLivestockSpeciesVoice(action.row, action.col);
+      case 'PLANT_ALL_FARM_BEDS':
+        audio.playSfx('plant_seed');
         return;
-      case 'BREED_LIVESTOCK':
-        audio.playSfx('livestock_breed');
-        playLivestockSpeciesVoice(action.row, action.col);
+      case 'HARVEST_ALL_FARM_BEDS':
+        audio.playSfx('collect_big');
         return;
-      case 'REFILL_TROUGH':
-        audio.playSfx('livestock_feed');
-        playLivestockSpeciesVoice(action.row, action.col);
+      case 'CLAIM_CHARTER_ORDER':
+        audio.playSfx('build_complete');
         return;
       case 'QUEUE_WORKSHOP': {
         const b = getTileAt(prevState, action.row, action.col)?.building;
@@ -755,15 +734,8 @@ async function bootstrap(): Promise<void> {
       case 'FISH_POND':
         audio.playSfx('fishing_splash');
         return;
-      case 'HARVEST_ANIMAL':
-        audio.playSfx('collect');
-        playLivestockSpeciesVoice(action.row, action.col);
-        return;
       case 'COLLECT_NATURE_FIND':
         audio.playSfx('collect');
-        return;
-      case 'SELL_LIVESTOCK':
-        audio.playSfx('exchange_trade');
         return;
       case 'TRADE_WITH_MERCHANT': {
         if (
@@ -1411,20 +1383,9 @@ async function bootstrap(): Promise<void> {
       }
     }
 
-    if (action.type === 'PLANT_FARM_BED') {
+    if (action.type === 'PLANT_FARM_BED' || action.type === 'PLANT_ALL_FARM_BEDS') {
       const b = getTileAt(state, action.row, action.col)?.building;
       if (b) renderer.triggerPlantSeedVfx(b.id);
-    } else if (action.type === 'BUY_LIVESTOCK') {
-      const b = getTileAt(state, action.row, action.col)?.building;
-      if (b) renderer.triggerLivestockVfx(b.id, 'buy');
-      void renderer.ensureStateAssetsLoaded(state).catch(() => undefined);
-    } else if (action.type === 'REFILL_TROUGH') {
-      const b = getTileAt(state, action.row, action.col)?.building;
-      if (b) renderer.triggerLivestockVfx(b.id, 'feed');
-    } else if (action.type === 'BREED_LIVESTOCK') {
-      const b = getTileAt(state, action.row, action.col)?.building;
-      if (b) renderer.triggerLivestockVfx(b.id, 'breed');
-      void renderer.ensureStateAssetsLoaded(state).catch(() => undefined);
     } else if (action.type === 'PLACE_BUILDING' || action.type === 'DEV_FINISH_TIMERS') {
       void renderer.ensureStateAssetsLoaded(state).catch(() => undefined);
     } else if (action.type === 'FISH_POND') {
@@ -2525,25 +2486,22 @@ async function bootstrap(): Promise<void> {
       dispatchTownAction({ type: 'UPROOT_FARM_BED', row, col, bedIndex });
     },
     onPlantAllEmptyBeds: (row, col, seedId) => {
-      const planted = plantAllEmptyBedsForPlot(row, col, seedId);
-      if (planted > 0) {
+      const ok = dispatchTownAction({ type: 'PLANT_ALL_FARM_BEDS', row, col, seedId });
+      if (ok) {
         maybeAutoExitFarmPlotAfterPlanting(row, col);
       }
     },
-    onBuyLivestock: (row, col) => {
-      dispatchTownAction({ type: 'BUY_LIVESTOCK', row, col });
+    onHarvestAllFarmBeds: (row, col) => {
+      dispatchTownAction({ type: 'HARVEST_ALL_FARM_BEDS', row, col });
     },
-    onSellLivestock: (row, col, animalId) => {
-      dispatchTownAction({ type: 'SELL_LIVESTOCK', row, col, animalId });
+    onToggleFarmAutoReplant: (row, col, enabled) => {
+      dispatchTownAction({ type: 'SET_FARM_AUTO_REPLANT', row, col, enabled });
     },
-    onRefillTrough: (row, col, quantity) => {
-      dispatchTownAction({ type: 'REFILL_TROUGH', row, col, quantity });
+    onSetWorkshopStandingOrder: (row, col, recipeId) => {
+      dispatchTownAction({ type: 'SET_WORKSHOP_STANDING_ORDER', row, col, recipeId });
     },
-    onBreedLivestock: (row, col) => {
-      dispatchTownAction({ type: 'BREED_LIVESTOCK', row, col });
-    },
-    onHarvestAnimal: (row, col, animalId) => {
-      dispatchTownAction({ type: 'HARVEST_ANIMAL', row, col, animalId });
+    onClaimCharterOrder: (orderId) => {
+      dispatchTownAction({ type: 'CLAIM_CHARTER_ORDER', orderId });
     },
     onQueueWorkshop: (row, col, recipeId) => {
       dispatchTownAction({ type: 'QUEUE_WORKSHOP', row, col, recipeId });
@@ -3115,7 +3073,7 @@ async function bootstrap(): Promise<void> {
     buildDrawer.hide();
     hideAllSecondaryModals();
     hud.closeFoodPopover();
-    if (!state.travelingMerchant) {
+    if (!state.travelingMerchant && !state.charterBoard?.orders.length) {
       const cyclePos =
         ((state.worldClockSeconds % FULL_DAY_NIGHT_CYCLE_SECONDS) +
           FULL_DAY_NIGHT_CYCLE_SECONDS) %

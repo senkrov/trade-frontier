@@ -272,11 +272,15 @@ describe('P1-U1 Expanding Footprint Placement & Move Ghost (10x10 & 12x12)', () 
     expect(boxLv6.max.x - boxLv6.min.x).toBeCloseTo(12 * CELL_WORLD_SIZE, 2);
     expect(boxLv6.max.z - boxLv6.min.z).toBeCloseTo(12 * CELL_WORLD_SIZE, 2);
 
-    // 4. Lv.4+ Livestock Pens -> 10x10 across all 4 pen types
+    // 4. Compact Livestock Pens -> 8x8 (Lv.1–4) and 10x10 (Lv.5–10) across all 4 pen types
     for (const penType of ['CHICKEN_COOP', 'SHEEP_PASTURE', 'COW_PASTURE', 'PIG_PEN'] as const) {
-      expect(footprintWidthFor(penType, false, 4)).toBe(10);
-      expect(footprintHeightFor(penType, false, 4)).toBe(10);
-      harness.setPlacementPreview(makePreview(penType, microRow, microCol), 4, 0, `b_${penType}`);
+      expect(footprintWidthFor(penType, false, 4)).toBe(8);
+      expect(footprintHeightFor(penType, false, 4)).toBe(8);
+      expect(footprintWidthFor(penType, false, 5)).toBe(10);
+      expect(footprintHeightFor(penType, false, 5)).toBe(10);
+      expect(footprintWidthFor(penType, false, 10)).toBe(10);
+      expect(footprintHeightFor(penType, false, 10)).toBe(10);
+      harness.setPlacementPreview(makePreview(penType, microRow, microCol), 5, 0, `b_${penType}`);
       expect(harness.previewGhost!.group.position.x).toBeCloseTo((microCol + 5) * CELL_WORLD_SIZE, 5);
       expect(harness.previewGhost!.group.position.z).toBeCloseTo((microRow + 5) * CELL_WORLD_SIZE, 5);
       const penBox = measureGridBounds(harness.previewGrid!);
@@ -634,12 +638,10 @@ describe('P1-U1 Expanding Footprint Placement & Move Ghost (10x10 & 12x12)', () 
     if (!fin.ok) return;
     state = fin.newState;
     const pasture = state.tiles.find((t) => t.building?.type === 'SHEEP_PASTURE')!.building!;
-    const lv3Pasture = { ...pasture, level: 3 };
+    const lv4Pasture = { ...pasture, level: 4 };
     const lv6Pasture = { ...pasture, level: 6 };
 
-    // Livestock Pens expand 8x8 -> 10x10 at Lv.4 and 10x10 -> 12x12 at Lv.7.
-    // Down-left (+microRow), down-right (+microCol), and straight-down (+microRow & +microCol) all block expansion;
-    // open upward cells (-microRow / -microCol) are never shifted into.
+    // Compact Livestock Pens expand 8x8 -> 10x10 at Lv.5 (staying 10x10 through Lv.10!).
     for (const [br, bc] of [
       [38, 42], // down-left edge (+microRow)
       [30, 50], // down-right edge (+microCol)
@@ -649,13 +651,12 @@ describe('P1-U1 Expanding Footprint Placement & Move Ghost (10x10 & 12x12)', () 
         ...state,
         paths: { [`${br}_${bc}`]: 'WOOD_FENCE' },
       };
-      expect(findExpandedOriginForBuilding(blocked, lv3Pasture, 4)).toBeNull();
+      expect(findExpandedOriginForBuilding(blocked, lv4Pasture, 5)).toBeNull();
     }
-    // Open downward region expands in place at fixed top anchor (30, 42) for both 8->10 (Lv.4) and 10->12 (Lv.7)
-    expect(findExpandedOriginForBuilding(state, lv3Pasture, 4)).toEqual({ microRow: 30, microCol: 42 });
+    expect(findExpandedOriginForBuilding(state, lv4Pasture, 5)).toEqual({ microRow: 30, microCol: 42 });
     expect(findExpandedOriginForBuilding(state, lv6Pasture, 7)).toEqual({ microRow: 30, microCol: 42 });
 
-    // Relocate-upgrade preview switches appearance to target-size under-construction scaffold (scaffold_5x5 / scaffold_6x6)
+    // Relocate-upgrade preview switches appearance to target-size under-construction scaffold (scaffold_5x5)
     const harness = createPreviewHarness(state);
     const sheepFlocks = new SheepFlockController(harness.v2Kit);
     sheepFlocks.syncTownState(state, computeMapMicroBounds(state), true);
@@ -664,8 +665,8 @@ describe('P1-U1 Expanding Footprint Placement & Move Ghost (10x10 & 12x12)', () 
     expect(sheepFlocks.group.children.every((ch) => ch.visible)).toBe(true);
 
     harness.setPlacementPreview(
-      { ...makePreview('SHEEP_PASTURE', 30, 42, false), upgradeTargetLevel: 4 },
-      4,
+      { ...makePreview('SHEEP_PASTURE', 30, 42, false), upgradeTargetLevel: 5 },
+      5,
       0,
       pasture.id,
       true,
@@ -680,7 +681,7 @@ describe('P1-U1 Expanding Footprint Placement & Move Ghost (10x10 & 12x12)', () 
       pasture.id,
       true,
     );
-    expect(harness.previewGhost?.modelId).toBe('scaffold:scaffold_6x6');
+    expect(harness.previewGhost?.modelId).toBe('scaffold:scaffold_5x5');
 
     // Cancelling preview restores pasture livestock visibility
     harness.setPlacementPreview(null);

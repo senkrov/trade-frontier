@@ -1871,6 +1871,7 @@ export function rollOutskirtsObstacleRegrowth(
  */
 export function rollOutskirtsNaturalRegrowth(
   state: OutskirtsRegrowthState,
+  opts?: { readonly fastProbe?: boolean },
 ): OutskirtsRegrowthResult | null {
   let grassTileCount = 0;
   for (let i = 0; i < state.tiles.length; i += 1) {
@@ -1883,10 +1884,77 @@ export function rollOutskirtsNaturalRegrowth(
     const sz = GROUND_OBSTACLE_SPECS[state.groundObstacles[i]!.kind].footprintSize;
     obsArea += sz * sz;
   }
-  if (
-    (state.wildTrees.length * 4) / maxUntamed >= TREE_REGROWTH_TARGET_DENSITY &&
-    obsArea / maxUntamed >= OBSTACLE_REGROWTH_TARGET_DENSITY
-  ) {
+  const treesFull = (state.wildTrees.length * 4) / maxUntamed >= TREE_REGROWTH_TARGET_DENSITY;
+  const obsFull = obsArea / maxUntamed >= OBSTACLE_REGROWTH_TARGET_DENSITY;
+  if (treesFull && obsFull) {
+    return null;
+  }
+
+  // O(1) fast random grass-cell probe used by Worker `fastOffline` catch-up (avoids allocating
+  // a 140x140 Uint8Array + Int32Array(14400) just to place 1 sapling or boulder!).
+  if (opts?.fastProbe) {
+    const grassTiles: GridTile[] = [];
+    for (let i = 0; i < state.tiles.length; i += 1) {
+      const t = state.tiles[i]!;
+      if (t.terrain === 'GRASS' && !t.building) grassTiles.push(t);
+    }
+    if (grassTiles.length === 0) return null;
+    const roll = state.regrowthRollCount;
+    const seed = state.worldSeed >>> 0;
+    const wantTree = !treesFull && (obsFull || deterministicUnit32(seed, roll, 0x52454752) < 0.62);
+    for (let attempt = 0; attempt < 24; attempt += 1) {
+      const gt = grassTiles[deterministicHash32(seed, roll * 31 + attempt * 17, 0x50524754) % grassTiles.length]!;
+      const r = gt.row * SUBDIVISIONS_PER_PLOT + (deterministicHash32(seed, attempt * 13 + roll, 0x50524752) % 8);
+      const c = gt.col * SUBDIVISIONS_PER_PLOT + (deterministicHash32(seed, attempt * 19 + roll, 0x50524743) % 8);
+      let blocked = false;
+      for (let i = 0; i < state.wildTrees.length; i += 1) {
+        const wt = state.wildTrees[i]!;
+        if (Math.abs(wt.microRow - r) <= 4 && Math.abs(wt.microCol - c) <= 4) { blocked = true; break; }
+      }
+      if (blocked) continue;
+      for (let i = 0; i < state.groundObstacles.length; i += 1) {
+        const ob = state.groundObstacles[i]!;
+        if (Math.abs(ob.microRow - r) <= 3 && Math.abs(ob.microCol - c) <= 3) { blocked = true; break; }
+      }
+      if (blocked) continue;
+      for (let i = 0; i < state.ponds.length && !blocked; i += 1) {
+        const cells = state.ponds[i]!.cells;
+        for (let j = 0; j < cells.length; j += 1) {
+          const pc = cells[j]!;
+          if (Math.abs(pc.row - r) <= 2 && Math.abs(pc.col - c) <= 2) { blocked = true; break; }
+        }
+      }
+      if (blocked) continue;
+      if (state.paths[`${r}_${c}`] || state.paths[`${r + 1}_${c + 1}`]) continue;
+      if (wantTree) {
+        const species = chooseWildTreeSpecies(r, c, r < 30 || c < 30, (seed ^ (roll * 131)) >>> 0);
+        return {
+          kind: 'tree',
+          tree: {
+            id: `tree_${r}_${c}_r${roll}`,
+            species,
+            stage: 'SAPLING',
+            microRow: r,
+            microCol: c,
+            growthSecondsElapsed: 0,
+            variantSeed: deterministicHash32(r, c, (seed ^ roll ^ 1777) >>> 0),
+            clearingJob: null,
+          },
+        };
+      }
+      const kind = chooseGroundObstacleKind(r, c, r < 30 || c < 30, (seed ^ (roll * 193)) >>> 0);
+      return {
+        kind: 'obstacle',
+        obstacle: {
+          id: `obs_${kind.toLowerCase()}_${r}_${c}_r${roll}`,
+          kind,
+          microRow: r,
+          microCol: c,
+          variantSeed: deterministicHash32(r, c, (seed ^ roll ^ 2111) >>> 0),
+          clearingJob: null,
+        },
+      };
+    }
     return null;
   }
 

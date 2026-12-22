@@ -6,6 +6,7 @@
 import {
   extractMerchantTownContext,
   rollNatureFindSpawn,
+  stepCharterBoardForClock,
   stepTravelingMerchantForClock,
   sweepNatureFindsInRect,
 } from './activePlay';
@@ -20,6 +21,9 @@ import {
   FARMER_WATER_SPEED_LADEN,
   FULL_DAY_NIGHT_CYCLE_SECONDS,
   GROUND_OBSTACLE_SPECS,
+  HAULER_ACTION_PAUSE_SECONDS,
+  HAULER_SPEED_EMPTY,
+  HAULER_SPEED_LADEN,
   LIVESTOCK_YIELD_HUNGER_EFFORT_SECONDS,
   MAX_ACTIVE_NATURE_FINDS,
   MAX_TOWN_FOOD_RATIONS,
@@ -101,6 +105,7 @@ import {
   ALL_SEED_IDS,
   ITEM_DEFINITIONS,
   SEED_DEFINITIONS,
+  SEED_POUCH_MAX_PER_VARIETY,
   SEED_SORT_RANK,
   STORABLE_ITEM_SORT_RANK,
   addCoreMaterialClamped,
@@ -122,6 +127,7 @@ import {
   maxAddableWithUsedSlots,
   rpgInventorySlotCapForTownHall,
   rpgInventoryStackSizeFor,
+  rpgSlotDeltaForQtyChange,
   subtractItemBag,
   subtractSeedFromPouch,
   type CoreMaterialCaps,
@@ -135,16 +141,11 @@ import {
   type StorageDepotFamily,
 } from './items';
 import {
-  LIVESTOCK_BREEDING_GUARD_MIN_ADULTS,
   LIVESTOCK_SPECS,
-  countBreedingAdults,
   createInitialLivestockPen,
-  createLivestockAnimal,
   createStarterLivestockPen,
-  penMaxAnimalsForLevel,
-  penMaxTroughFeedForLevel,
-  type LivestockAnimal,
-  type LivestockPenState,
+  primaryYieldPerCycleForLevel,
+  secondaryYieldPerTriggerForLevel,
 } from './livestock';
 import {
   TOWN_WELL_START_MICRO_COL,
@@ -181,6 +182,7 @@ import {
   type WalkabilityGrid,
 } from './pathfinding';
 import {
+  DEFAULT_STANDING_RECIPE_BY_WORKSHOP,
   WORKSHOP_RECIPES,
   getScaledWorkshopRecipe,
   isValidWorkshopRecipeId,
@@ -202,6 +204,7 @@ import type {
   HaulerDropoffEvent,
   HaulerTripState,
   NaturalPond,
+  NatureFind,
   ObstacleClearingJob,
   OfflineEarningsReport,
   PathType,
@@ -211,6 +214,7 @@ import type {
   ProductionRatesPerHour,
   TownCost,
   TownState,
+  TravelingMerchantState,
   WaterFetchTripState,
   WildTree,
 } from './types';
@@ -484,42 +488,6 @@ export function hungerProductionMultiplier(state: TownState): number {
   return describeTownAppetite(state.pantryRations).speedMultiplier;
 }
 
-function computeActiveContinuousWorkRate(
-  state: TownState,
-  buildingTileIndices?: readonly number[],
-): number {
-  if (state.pantryRations <= 0) return 0;
-  const hungerMult = hungerProductionMultiplier(state);
-  let rate = 0;
-  const count = buildingTileIndices ? buildingTileIndices.length : state.tiles.length;
-  for (let i = 0; i < count; i += 1) {
-    const tileIdx = buildingTileIndices ? buildingTileIndices[i]! : i;
-    const b = state.tiles[tileIdx]!.building;
-    if (
-      !b ||
-      !isBuildingOperational(b) ||
-      b.assignedWorkers <= 0 ||
-      b.workerArrived === false ||
-      isBuildingStorageFull(b)
-    ) {
-      continue;
-    }
-    if (isRawProducerType(b.type)) {
-      rate += buildingProductionSpeedMultiplier(b) * hungerMult;
-      continue;
-    }
-    if (
-      isWorkshopBuildingType(b.type) &&
-      b.type !== 'BAKERY' &&
-      b.type !== 'SMOKEHOUSE' &&
-      (b.craftQueue?.length ?? 0) > 0
-    ) {
-      rate += 0.5 * buildingProductionSpeedMultiplier(b) * hungerMult;
-    }
-  }
-  return rate;
-}
-
 function analyzeActiveHungerDrain(state: TownState): {
   readonly rawDrainPerHour: number;
   readonly activeUpkeepWorkers: number;
@@ -609,24 +577,14 @@ function analyzeActiveHungerDrain(state: TownState): {
     if (isLivestockBuildingType(b.type)) {
       const species = BUILDING_DEFINITIONS[b.type].blueprint.livestockSpecies!;
       const spec = LIVESTOCK_SPECS[species];
-      const pen = b.livestock;
-      if (!pen || pen.troughFeed < spec.feedPerCycle) continue;
-      const ongoingUnits =
-        spec.ongoingYieldItem && spec.ongoingYieldQty > 0 ? spec.ongoingYieldQty : 0;
-      const crateBlocksOngoing =
-        ongoingUnits > 0
-          ? computeBagUnitCount(b.storedItems) + ongoingUnits >
-            buildingMaxLocalUnits(b)
-          : isBuildingStorageFull(b);
-      if (crateBlocksOngoing) continue;
-      const activeAdults = pen.animals.filter((a) => a.stage === 'ADULT').length;
-      if (activeAdults > 0) {
-        rawDrainPerHour +=
-          activeAdults *
-          (LIVESTOCK_YIELD_HUNGER_EFFORT_SECONDS / intervalSec) *
-          (3600 / (spec.cycleSeconds / hungerMult));
-        activeUpkeepWorkers += b.assignedWorkers;
+      const primaryUnits = primaryYieldPerCycleForLevel(species, b.level);
+      if (computeBagUnitCount(b.storedItems) + primaryUnits > buildingMaxLocalUnits(b)) {
+        continue;
       }
+      rawDrainPerHour +=
+        (LIVESTOCK_YIELD_HUNGER_EFFORT_SECONDS / intervalSec) *
+        (3600 / (spec.cycleSeconds / hungerMult));
+      activeUpkeepWorkers += b.assignedWorkers;
     }
   }
 
@@ -1458,7 +1416,12 @@ export function confirmBuildPlacement(
         }
       : {}),
     ...(species ? { livestock: createInitialLivestockPen(species) } : {}),
-    ...(isWorkshopBuildingType(type) ? { craftQueue: [] } : {}),
+    ...(isWorkshopBuildingType(type)
+      ? {
+          craftQueue: [],
+          standingRecipeId: DEFAULT_STANDING_RECIPE_BY_WORKSHOP[type as WorkshopBuildingType] ?? null,
+        }
+      : {}),
     ...(isStorageBuildingType(type) ? { haulerTrip: null } : {}),
   };
 
@@ -2591,6 +2554,7 @@ export function plantFarmBed(
           seedId,
           elapsedSeconds: 0,
           totalSeconds: seedDef.growSeconds,
+          lastSeedId: seedId,
         }
       : bed,
   );
@@ -2658,6 +2622,7 @@ export function uprootFarmBed(
           seedId: null,
           elapsedSeconds: 0,
           totalSeconds: 0,
+          ...(bed.lastSeedId ? { lastSeedId: bed.lastSeedId } : {}),
         }
       : bed,
   );
@@ -2674,6 +2639,307 @@ export function uprootFarmBed(
   return succeed(
     nextState,
     `Uprooted ${prevSeedName} from Bed #${bedIndex + 1} (ready to replant).`,
+  );
+}
+
+/**
+ * Plants every empty bed inside a Farm Plot in 1 tap using `seedId` from `seedPouch`,
+ * bounded cleanly by available seeds and water barrel supply.
+ */
+export function plantAllFarmBeds(
+  state: TownState,
+  row: number,
+  col: number,
+  seedId: SeedItemId,
+): EngineActionResult {
+  if (!isValidSeedItemId(seedId)) {
+    return fail('NOT_FOUND', 'Unknown seed type.');
+  }
+  const tile = getTileAt(state, row, col);
+  const b = tile?.building;
+  if (!b) return fail('NOT_FOUND', 'Farm Plot not found.');
+  if (b.type !== 'FARM_PLOT') return fail('NOT_A_FARM', 'Only Farm Plots can plant crops.');
+  if (!isBuildingOperational(b)) {
+    return fail('UNDER_CONSTRUCTION', 'Wait until Farm Plot construction finishes.');
+  }
+  if (b.assignedWorkers <= 0) {
+    return fail('NO_WORKER_ASSIGNED', 'Assign a Farmer to this Farm Plot before planting seeds.');
+  }
+  if (!isSeedUnlockedForTownHall(seedId, getTownHallLevel(state))) {
+    return fail(
+      'SEED_LOCKED',
+      `${SEED_DEFINITIONS[seedId].displayName} unlock at Town Hall Lv.${SEED_DEFINITIONS[seedId].unlockTownHallLevel}.`,
+    );
+  }
+  const beds = expandFarmBedsForLevel(b.cropBeds, b.level);
+  const emptyCount = beds.filter((bed) => bed.seedId === null).length;
+  if (emptyCount === 0) {
+    return fail('BED_ALREADY_PLANTED', 'All beds in this Farm Plot are already planted.');
+  }
+  const ownedSeeds = getSeedCount(state.seedPouch, seedId);
+  if (ownedSeeds < 1) {
+    return fail(
+      'INSUFFICIENT_SEEDS',
+      `No ${SEED_DEFINITIONS[seedId].displayName} in your Seed Pouch.`,
+    );
+  }
+  const maxWater = farmMaxWaterForLevel(b.level);
+  let curWater = Math.max(0, Math.min(maxWater, b.waterCurrent ?? maxWater));
+  const waterCost = seedWaterCost(seedId);
+  if (curWater < waterCost) {
+    return fail(
+      'INSUFFICIENT_WATER',
+      `Need ${waterCost} Water to plant ${SEED_DEFINITIONS[seedId].displayName} (${curWater}/${maxWater} available).`,
+    );
+  }
+
+  const seedDef = SEED_DEFINITIONS[seedId];
+  let seedsLeft = ownedSeeds;
+  let plantedCount = 0;
+  const nextBeds: FarmBedState[] = beds.map((bed) => {
+    if (bed.seedId !== null || seedsLeft < 1 || curWater < waterCost) return bed;
+    seedsLeft -= 1;
+    curWater -= waterCost;
+    plantedCount += 1;
+    return {
+      bedIndex: bed.bedIndex,
+      seedId,
+      elapsedSeconds: 0,
+      totalSeconds: seedDef.growSeconds,
+      lastSeedId: seedId,
+    };
+  });
+
+  if (plantedCount === 0) {
+    return fail('BED_ALREADY_PLANTED', 'No beds could be planted.');
+  }
+
+  const nextState: TownState = {
+    ...state,
+    seedPouch: subtractSeedFromPouch(state.seedPouch, seedId, plantedCount),
+    tiles: state.tiles.map((t) =>
+      t.row === row && t.col === col && t.building
+        ? {
+            ...t,
+            building: {
+              ...t.building,
+              cropBeds: nextBeds,
+              waterCurrent: curWater,
+            },
+          }
+        : t,
+    ),
+  };
+
+  return succeed(
+    nextState,
+    `Planted ${plantedCount} bed${plantedCount === 1 ? '' : 's'} with ${seedDef.displayName}.`,
+  );
+}
+
+/**
+ * Harvests all ripe beds on a Farm Plot (triggering Auto-Replant if enabled and seeds + water
+ * allow) AND collects waiting crops/seeds from the plot's crate in 1 tap.
+ */
+export function harvestAllFarmBeds(
+  state: TownState,
+  row: number,
+  col: number,
+): EngineActionResult {
+  const tile = getTileAt(state, row, col);
+  const b = tile?.building;
+  if (!b) return fail('NOT_FOUND', 'Farm Plot not found.');
+  if (b.type !== 'FARM_PLOT') return fail('NOT_A_FARM', 'Only Farm Plots can harvest crops.');
+  if (!isBuildingOperational(b)) {
+    return fail('UNDER_CONSTRUCTION', 'Wait until Farm Plot construction finishes.');
+  }
+
+  const beds = expandFarmBedsForLevel(b.cropBeds, b.level);
+  let stored: ItemBag = b.storedItems;
+  let storedSeeds: SeedPouch | undefined = b.storedSeeds;
+  let nextPouch = state.seedPouch;
+  let harvestSerial = state.harvestSerial ?? 0;
+  let pantryRations = state.pantryRations;
+  let foodRem = state.foodConsumptionRemainderSeconds;
+  const hungerInterval = Math.max(1, effectiveHungerEffortIntervalSeconds(state));
+  const maxWater = farmMaxWaterForLevel(b.level);
+  let curWater = Math.max(0, Math.min(maxWater, b.waterCurrent ?? maxWater));
+  const autoReplant = Boolean(b.autoReplant);
+  let harvestedBeds = 0;
+  let replantedBeds = 0;
+
+  const nextBeds: FarmBedState[] = beds.map((bed) => {
+    if (!bed.seedId || bed.totalSeconds <= 0 || bed.elapsedSeconds + 1e-7 < bed.totalSeconds) {
+      return bed;
+    }
+    const seedDef = SEED_DEFINITIONS[bed.seedId];
+    const yieldQty = farmPlotYieldPerBedForLevel(b.level, bed.seedId);
+    stored = addItemToBagUnclamped(stored, seedDef.cropId, yieldQty);
+    harvestedBeds += 1;
+
+    if (pantryRations > 0) {
+      foodRem += cropHarvestEffortSeconds(bed.seedId, bed.totalSeconds);
+      const whole = Math.floor((foodRem + 1e-9) / hungerInterval);
+      if (whole > 0) {
+        pantryRations = Math.max(0, pantryRations - whole);
+        foodRem = pantryRations <= 0 ? 0 : Math.max(0, foodRem - whole * hungerInterval);
+      }
+    }
+
+    harvestSerial += 1;
+    if (rollHybridSeedReturn(state.worldSeed, harvestSerial, bed.seedId)) {
+      const room = Math.max(0, SEED_POUCH_MAX_PER_VARIETY - getSeedCount(nextPouch, bed.seedId));
+      if (room >= 1) nextPouch = addSeedToPouch(nextPouch, bed.seedId, 1);
+      else storedSeeds = addSeedToPouch(storedSeeds, bed.seedId, 1);
+    }
+
+    const rememberSeed = bed.seedId;
+    const waterCost = seedWaterCost(rememberSeed);
+    if (
+      autoReplant &&
+      b.assignedWorkers > 0 &&
+      getSeedCount(nextPouch, rememberSeed) >= 1 &&
+      curWater >= waterCost
+    ) {
+      nextPouch = subtractSeedFromPouch(nextPouch, rememberSeed, 1);
+      curWater -= waterCost;
+      replantedBeds += 1;
+      return {
+        bedIndex: bed.bedIndex,
+        seedId: rememberSeed,
+        elapsedSeconds: 0,
+        totalSeconds: seedDef.growSeconds,
+        lastSeedId: rememberSeed,
+      };
+    }
+
+    return {
+      bedIndex: bed.bedIndex,
+      seedId: null,
+      elapsedSeconds: 0,
+      totalSeconds: 0,
+      lastSeedId: rememberSeed,
+    };
+  });
+
+  // Also sweep any waiting crops/seeds from the crate straight into storage/Bag/Pouch
+  let nextInventory = state.inventory;
+  const matCaps = calculateCoreMaterialCaps(state);
+  const slotCap = calculateRpgInventorySlotCap(state);
+  const thLv = getTownHallLevel(state);
+  let collectedUnits = 0;
+
+  if (storedSeeds) {
+    const remSeeds: MutableSeedPouch = { ...storedSeeds };
+    for (const [sk, rawQty] of Object.entries(storedSeeds)) {
+      if (!isValidSeedItemId(sk) || !rawQty || rawQty <= 0) continue;
+      const room = Math.max(0, SEED_POUCH_MAX_PER_VARIETY - getSeedCount(nextPouch, sk));
+      const take = Math.min(Math.floor(rawQty), room);
+      if (take > 0) {
+        nextPouch = addSeedToPouch(nextPouch, sk, take);
+        collectedUnits += take;
+        const left = Math.floor(rawQty) - take;
+        if (left > 0) remSeeds[sk] = left;
+        else delete remSeeds[sk];
+      }
+    }
+    storedSeeds = Object.keys(remSeeds).length > 0 ? remSeeds : undefined;
+  }
+
+  const remStored: MutableItemBag = { ...stored };
+  for (const [k, rawQty] of Object.entries(stored)) {
+    if (!isValidStorableItemId(k) || !rawQty || rawQty <= 0) continue;
+    const qty = Math.floor(rawQty);
+    let take = 0;
+    if (isCoreMaterialId(k)) {
+      const res = addCoreMaterialClamped(nextInventory, matCaps, k, qty);
+      nextInventory = res.inventory;
+      take = res.added;
+    } else {
+      const room = maxAddableToRpgInventory(
+        nextPouch,
+        nextInventory,
+        thLv,
+        { kind: 'item', itemId: k },
+        { explicitSlotCap: slotCap },
+      );
+      take = Math.min(qty, room);
+      if (take > 0) {
+        nextInventory = addItemToBagUnclamped(nextInventory, k, take);
+      }
+    }
+    if (take > 0) {
+      collectedUnits += take;
+      const left = qty - take;
+      if (left > 0) remStored[k] = left;
+      else delete remStored[k];
+    }
+  }
+  stored = remStored;
+
+  if (harvestedBeds === 0 && collectedUnits === 0) {
+    return fail('NOTHING_TO_COLLECT', 'No ready crops or stored harvest to collect.');
+  }
+
+  const cleanSeeds = storedSeeds && Object.keys(storedSeeds).length > 0 ? storedSeeds : undefined;
+  const nextState: TownState = {
+    ...state,
+    inventory: nextInventory,
+    seedPouch: nextPouch,
+    pantryRations,
+    foodConsumptionRemainderSeconds: foodRem,
+    harvestSerial,
+    tiles: state.tiles.map((t) =>
+      t.row === row && t.col === col && t.building
+        ? {
+            ...t,
+            building: {
+              ...t.building,
+              cropBeds: nextBeds,
+              storedItems: stored,
+              storedSeeds: cleanSeeds,
+              waterCurrent: curWater,
+            },
+          }
+        : t,
+    ),
+  };
+
+  const parts: string[] = [];
+  if (harvestedBeds > 0) parts.push(`Harvested ${harvestedBeds} bed${harvestedBeds === 1 ? '' : 's'}`);
+  if (replantedBeds > 0) parts.push(`replanted ${replantedBeds}`);
+  if (collectedUnits > 0) parts.push(`collected ${collectedUnits} item${collectedUnits === 1 ? '' : 's'}`);
+  return succeed(nextState, `${parts.join(' · ')}.`);
+}
+
+/**
+ * Toggles per-plot Auto-Replant (when enabled, harvested beds automatically re-sow
+ * `lastSeedId` from `seedPouch` if seeds and water allow, pausing cleanly at `0` seeds).
+ */
+export function setFarmAutoReplant(
+  state: TownState,
+  row: number,
+  col: number,
+  enabled: boolean,
+): EngineActionResult {
+  const tile = getTileAt(state, row, col);
+  const b = tile?.building;
+  if (!b) return fail('NOT_FOUND', 'Farm Plot not found.');
+  if (b.type !== 'FARM_PLOT') return fail('NOT_A_FARM', 'Only Farm Plots support Auto-Replant.');
+  if (!isBuildingOperational(b)) {
+    return fail('UNDER_CONSTRUCTION', 'Wait until Farm Plot construction finishes.');
+  }
+  const nextState: TownState = {
+    ...state,
+    tiles: state.tiles.map((t) =>
+      t.row === row && t.col === col && t.building
+        ? { ...t, building: { ...t.building, autoReplant: Boolean(enabled) } }
+        : t,
+    ),
+  };
+  return succeed(
+    nextState,
+    enabled ? 'Auto-Replant enabled for this Farm Plot.' : 'Auto-Replant paused.',
   );
 }
 
@@ -2738,291 +3004,66 @@ export function discardSeedItem(
 }
 
 // ===========================================================================
-// LIVESTOCK HUSBANDRY: BUY, SELL, REFILL TROUGH, BREED & MANUAL HARVEST
+// 7 UNIFIED RECIPE-QUEUE WORKSHOPS (+ STANDING ORDERS / AUTO-MAINTAIN)
 // ===========================================================================
 
-function getPenAndSpec(
+/**
+ * Sets or clears a workshop's Standing Order (`standingRecipeId`). Manual `craftQueue`
+ * slots always execute first; once empty, a staffed workshop auto-initiates batches
+ * up to Core Material cap (for refined staples) or 1 full RPG stack leaving 2 free slots.
+ */
+export function setWorkshopStandingOrder(
   state: TownState,
   row: number,
   col: number,
-):
-  | { readonly ok: true; readonly building: PlacedBuilding; readonly pen: LivestockPenState }
-  | { readonly ok: false; readonly err: EngineActionFailure } {
+  recipeId: WorkshopRecipeId | null,
+): EngineActionResult {
   const tile = getTileAt(state, row, col);
   const b = tile?.building;
-  if (!b) return { ok: false, err: fail('NOT_FOUND', 'Building not found.') };
-  if (!isLivestockBuildingType(b.type)) {
-    return { ok: false, err: fail('NOT_A_LIVESTOCK_PEN', 'Not a livestock pen.') };
+  if (!b) return fail('NOT_FOUND', 'Workshop not found.');
+  if (!isWorkshopBuildingType(b.type)) {
+    return fail('NOT_A_WORKSHOP', 'This building is not a crafting workshop.');
   }
   if (!isBuildingOperational(b)) {
-    return {
-      ok: false,
-      err: fail('UNDER_CONSTRUCTION', 'Wait until construction finishes.'),
-    };
+    return fail('UNDER_CONSTRUCTION', 'Wait until construction finishes.');
   }
-  const species = BUILDING_DEFINITIONS[b.type].blueprint.livestockSpecies!;
-  const pen = b.livestock ?? createInitialLivestockPen(species);
-  return { ok: true, building: b, pen };
-}
-
-export function buyLivestockAnimal(
-  state: TownState,
-  row: number,
-  col: number,
-): EngineActionResult {
-  const check = getPenAndSpec(state, row, col);
-  if (!check.ok) return check.err;
-  const { building: b, pen } = check;
-  const spec = LIVESTOCK_SPECS[pen.species];
-
-  if (getTownHallLevel(state) < spec.unlockTownHallLevel) {
-    return fail(
-      'TOWN_HALL_LEVEL_REQUIRED',
-      `${spec.displayName} unlocks at Town Hall Lv.${spec.unlockTownHallLevel}.`,
-    );
+  if (recipeId !== null) {
+    if (!isValidWorkshopRecipeId(recipeId)) {
+      return fail('NOT_FOUND', 'Unknown workshop recipe.');
+    }
+    const baseRecipe = WORKSHOP_RECIPES[recipeId];
+    if (baseRecipe.workshop !== (b.type as WorkshopBuildingType)) {
+      return fail('NOT_A_WORKSHOP', 'That recipe does not belong to this workshop.');
+    }
+    const thLevel = getTownHallLevel(state);
+    if (thLevel < baseRecipe.unlockTownHallLevel) {
+      return fail(
+        'RECIPE_LOCKED',
+        `${baseRecipe.displayName} unlocks at Town Hall Lv.${baseRecipe.unlockTownHallLevel}.`,
+      );
+    }
+    if (b.level < baseRecipe.unlockBuildingLevel) {
+      return fail(
+        'RECIPE_LOCKED',
+        `${baseRecipe.displayName} requires ${BUILDING_DEFINITIONS[b.type].displayName} Lv.${baseRecipe.unlockBuildingLevel}.`,
+      );
+    }
   }
-  const maxAnimals = penMaxAnimalsForLevel(b.level);
-  if (pen.animals.length >= maxAnimals) {
-    return fail('PEN_FULL', `This pen is full (${maxAnimals}/${maxAnimals}). Upgrade the pen for more slots.`);
-  }
-  if (!canAffordItemBag(state.inventory, spec.acquireCost)) {
-    return fail(
-      'INSUFFICIENT_RESOURCES',
-      `Insufficient feed or materials to acquire a ${spec.displayName}.`,
-    );
-  }
-
-  const serial = pen.nextAnimalSerial;
-  const animal = createLivestockAnimal(pen.species, serial, 'ADULT');
-  const nextPen: LivestockPenState = {
-    ...pen,
-    animals: [...pen.animals, animal],
-    nextAnimalSerial: serial + 1,
+  const nextState: TownState = {
+    ...state,
+    tiles: state.tiles.map((t) =>
+      t.row === row && t.col === col && t.building
+        ? { ...t, building: { ...t.building, standingRecipeId: recipeId } }
+        : t,
+    ),
   };
-
   return succeed(
-    {
-      ...state,
-      inventory: subtractItemBag(state.inventory, spec.acquireCost),
-      tiles: state.tiles.map((t) =>
-        t.row === row && t.col === col && t.building
-          ? { ...t, building: { ...t.building, livestock: nextPen } }
-          : t,
-      ),
-    },
-    `Added 1 ${spec.displayName} to your pen!`,
+    nextState,
+    recipeId === null
+      ? `Auto-Maintain disabled on ${BUILDING_DEFINITIONS[b.type].displayName}.`
+      : `Auto-Maintain set to ${WORKSHOP_RECIPES[recipeId].displayName}.`,
   );
 }
-
-export function sellLivestockAnimal(
-  state: TownState,
-  row: number,
-  col: number,
-  animalId: string,
-): EngineActionResult {
-  const check = getPenAndSpec(state, row, col);
-  if (!check.ok) return check.err;
-  const { pen } = check;
-  const spec = LIVESTOCK_SPECS[pen.species];
-  const animal = pen.animals.find((a) => a.id === animalId);
-  if (!animal) return fail('NOT_FOUND', 'Animal not found in this pen.');
-  if (animal.stage === 'BABY') {
-    return fail('ANIMAL_NOT_READY', `Wait for this ${spec.babyName} to grow into an adult before rehoming.`);
-  }
-
-  const nextPen: LivestockPenState = {
-    ...pen,
-    animals: pen.animals.filter((a) => a.id !== animalId),
-  };
-  let nextInventory = state.inventory;
-  for (const [k, v] of Object.entries(spec.rehomeReturn)) {
-    if (!isValidStorableItemId(k) || !v || v <= 0) continue;
-    nextInventory = addItemToBagUnclamped(nextInventory, k, v);
-  }
-
-  return succeed(
-    {
-      ...state,
-      inventory: nextInventory,
-      tiles: state.tiles.map((t) =>
-        t.row === row && t.col === col && t.building
-          ? { ...t, building: { ...t.building, livestock: nextPen } }
-          : t,
-      ),
-    },
-    `Rehomed 1 ${spec.displayName} (supplies returned).`,
-  );
-}
-
-export function refillLivestockTrough(
-  state: TownState,
-  row: number,
-  col: number,
-  quantity: number,
-): EngineActionResult {
-  const qty = Math.floor(quantity);
-  if (qty <= 0) return fail('INVALID_QUANTITY', 'Choose at least 1 Animal Feed.');
-  const check = getPenAndSpec(state, row, col);
-  if (!check.ok) return check.err;
-  const { building: b, pen } = check;
-
-  const maxTrough = penMaxTroughFeedForLevel(b.level);
-  const room = Math.max(0, maxTrough - pen.troughFeed);
-  if (room <= 0) {
-    return fail('TROUGH_FULL', 'Feed trough is already full.');
-  }
-
-  const ownedFeed = getItemCount(state.inventory, 'ANIMAL_FEED');
-  if (ownedFeed <= 0) {
-    return fail(
-      'INSUFFICIENT_RESOURCES',
-      'No Animal Feed in Granary & Barn — mill some at your Windmill.',
-    );
-  }
-
-  const toTransfer = Math.min(qty, room, ownedFeed);
-  const nextPen: LivestockPenState = {
-    ...pen,
-    troughFeed: pen.troughFeed + toTransfer,
-  };
-
-  return succeed(
-    {
-      ...state,
-      inventory: subtractItemBag(state.inventory, { ANIMAL_FEED: toTransfer }),
-      tiles: state.tiles.map((t) =>
-        t.row === row && t.col === col && t.building
-          ? { ...t, building: { ...t.building, livestock: nextPen } }
-          : t,
-      ),
-    },
-    `Refilled trough with +${toTransfer} Animal Feed (${nextPen.troughFeed}/${maxTrough}).`,
-  );
-}
-
-export function breedLivestockAnimal(
-  state: TownState,
-  row: number,
-  col: number,
-): EngineActionResult {
-  const check = getPenAndSpec(state, row, col);
-  if (!check.ok) return check.err;
-  const { building: b, pen } = check;
-  const spec = LIVESTOCK_SPECS[pen.species];
-
-  if (b.assignedWorkers <= 0) {
-    return fail('NO_WORKER_ASSIGNED', 'Assign a villager to this pen to breed animals.');
-  }
-  if (countBreedingAdults(pen) < LIVESTOCK_BREEDING_GUARD_MIN_ADULTS) {
-    return fail(
-      'BREED_REQUIREMENTS_NOT_MET',
-      `Need at least ${LIVESTOCK_BREEDING_GUARD_MIN_ADULTS} adult ${spec.displayName}s to breed.`,
-    );
-  }
-  const maxAnimals = penMaxAnimalsForLevel(b.level);
-  if (pen.animals.length >= maxAnimals) {
-    return fail('PEN_FULL', `Pen is full (${maxAnimals}/${maxAnimals}).`);
-  }
-  if (pen.breedCooldownRemainingSeconds > 0) {
-    return fail(
-      'BREED_ON_COOLDOWN',
-      `Breeding resting (${formatDurationCompact(pen.breedCooldownRemainingSeconds)} left).`,
-    );
-  }
-
-  // Consume Breed Feed from trough first, falling back to Inventory Animal Feed
-  const needFeed = spec.breedFeedCost;
-  const fromTrough = Math.min(pen.troughFeed, needFeed);
-  const fromInventory = needFeed - fromTrough;
-  if (fromInventory > getItemCount(state.inventory, 'ANIMAL_FEED')) {
-    return fail(
-      'INSUFFICIENT_RESOURCES',
-      `Need ${needFeed} Animal Feed (trough or Granary & Barn) to breed a ${spec.babyName}.`,
-    );
-  }
-
-  const serial = pen.nextAnimalSerial;
-  const baby = createLivestockAnimal(pen.species, serial, 'BABY');
-  const nextPen: LivestockPenState = {
-    ...pen,
-    troughFeed: pen.troughFeed - fromTrough,
-    animals: [...pen.animals, baby],
-    breedCooldownRemainingSeconds: spec.breedCooldownSeconds,
-    nextAnimalSerial: serial + 1,
-  };
-
-  const nextInventory =
-    fromInventory > 0
-      ? subtractItemBag(state.inventory, { ANIMAL_FEED: fromInventory })
-      : state.inventory;
-
-  return succeed(
-    {
-      ...state,
-      inventory: nextInventory,
-      tiles: state.tiles.map((t) =>
-        t.row === row && t.col === col && t.building
-          ? { ...t, building: { ...t.building, livestock: nextPen } }
-          : t,
-      ),
-    },
-    `A baby ${spec.babyName} was born!`,
-  );
-}
-
-export function harvestReadyAnimal(
-  state: TownState,
-  row: number,
-  col: number,
-  animalId: string,
-): EngineActionResult {
-  const check = getPenAndSpec(state, row, col);
-  if (!check.ok) return check.err;
-  const { building: b, pen } = check;
-  const spec = LIVESTOCK_SPECS[pen.species];
-  if (!spec.meatYieldItem || spec.meatYieldQty <= 0) {
-    return fail('ANIMAL_NOT_READY', `${spec.displayName} does not yield meat.`);
-  }
-  const animal = pen.animals.find((a) => a.id === animalId);
-  if (!animal) return fail('NOT_FOUND', 'Animal not found.');
-  if (animal.stage !== 'READY_FOR_HARVEST') {
-    return fail('ANIMAL_NOT_READY', 'This animal has not reached maturity for meat harvest yet.');
-  }
-
-  const nextStored = addItemToBagUnclamped(
-    b.storedItems,
-    spec.meatYieldItem,
-    spec.meatYieldQty,
-  );
-  const nextPen: LivestockPenState = {
-    ...pen,
-    animals: pen.animals.filter((a) => a.id !== animalId),
-  };
-
-  return succeed(
-    {
-      ...state,
-      pantryRations: Math.max(0, state.pantryRations - 1),
-      tiles: state.tiles.map((t) =>
-        t.row === row && t.col === col && t.building
-          ? {
-              ...t,
-              building: {
-                ...t.building,
-                livestock: nextPen,
-                storedItems: nextStored,
-              },
-            }
-          : t,
-      ),
-    },
-    `Harvested +${spec.meatYieldQty} ${ITEM_DEFINITIONS[spec.meatYieldItem].displayName} into pen crate.`,
-  );
-}
-
-// ===========================================================================
-// 7 UNIFIED RECIPE-QUEUE WORKSHOPS
-// ===========================================================================
 
 export function queueWorkshopRecipe(
   state: TownState,
@@ -3755,6 +3796,12 @@ export interface ElapsedTimeOptions {
    * conservative round-trip throughput budgets, keeping 15h-7d Worker catch-ups under 5ms CPU.
    */
   readonly fastOfflineCatchup?: boolean;
+  /**
+   * Skips 140×140 micro-grid A* pathfinding for hauler & water-fetch leg durations,
+   * using a fast deterministic Manhattan / speed heuristic. Always enabled by the
+   * Cloudflare Worker (`loadAndStepTown`) so even short `<180s` heartbeats stay `<5 ms` CPU.
+   */
+  readonly useFastTravelHeuristic?: boolean;
   /** Storage Depot building IDs whose Hauler is currently paused chatting with the player's cursor. */
   readonly pausedHaulerStorageIds?: ReadonlySet<string>;
   /** Farm Plot building IDs whose water-fetching Farmer is currently paused chatting with the player's cursor. */
@@ -3762,148 +3809,6 @@ export interface ElapsedTimeOptions {
 }
 
 export type ApplyElapsedOptions = ElapsedTimeOptions;
-
-const EMPTY_STRING_SET: ReadonlySet<string> = new Set<string>();
-
-function freeRoomForHaulerItem(
-  state: TownState,
-  materialCaps: CoreMaterialCaps,
-  rpgSlotCap: number,
-  thLevel: number,
-  itemId: StorableItemId,
-  inventoryOverride?: ItemBag,
-  seedPouchOverride?: SeedPouch,
-): number {
-  const inv = inventoryOverride ?? state.inventory;
-  const seeds = seedPouchOverride ?? state.seedPouch;
-  // Haulers never auto-haul completed edible meals (`pantryRations > 0`), leaving them
-  // in the workshop crate for the player's Feed-Pantry vs Bag choice.
-  if (isRpgInventoryFoodItem(itemId)) return 0;
-  if (isCoreMaterialId(itemId)) {
-    return Math.max(0, Math.floor(materialCaps[itemId] ?? 0) - getItemCount(inv, itemId));
-  }
-  // Barn Hauler deposits all non-edible GRANARY_BARN goods directly into Inventory until Bag is full.
-  return maxAddableToRpgInventory(
-    seeds,
-    inv,
-    thLevel,
-    { kind: 'item', itemId },
-    { explicitSlotCap: rpgSlotCap },
-  );
-}
-
-function computeHaulableDepotUnits(
-  state: TownState,
-  bag: ItemBag | undefined,
-  storedSeeds: SeedPouch | undefined,
-  depot: StorageDepotFamily,
-  materialCaps: CoreMaterialCaps,
-  rpgSlotCap: number,
-  baseUsedSlots: number,
-): number {
-  let total = 0;
-  let simUsedSlots = baseUsedSlots;
-  let simInv: MutableItemBag | null = null;
-  let simSeeds: MutableSeedPouch | null = null;
-
-  if (depot === 'GRANARY_BARN' && storedSeeds) {
-    let seedEntries: { id: SeedItemId; qty: number; tp: number; rank: number }[] | null = null;
-    for (const k in storedSeeds) {
-      if (!Object.hasOwn(storedSeeds, k) || !isValidSeedItemId(k)) continue;
-      const v = storedSeeds[k];
-      if (!v || v <= 0) continue;
-      if (seedEntries === null) seedEntries = [];
-      seedEntries.push({
-        id: k,
-        qty: Math.floor(v),
-        tp: SEED_DEFINITIONS[k].seedTradePoints,
-        rank: SEED_SORT_RANK[k],
-      });
-    }
-    if (seedEntries !== null) {
-      if (seedEntries.length > 1) {
-        seedEntries.sort((a, b) => b.tp - a.tp || a.rank - b.rank);
-      }
-      for (let i = 0; i < seedEntries.length; i += 1) {
-        const s = seedEntries[i]!;
-        const stackSize = rpgInventoryStackSizeFor({ kind: 'seed', seedId: s.id });
-        const curQty = getSeedCount(simSeeds ?? state.seedPouch, s.id);
-        const room = maxAddableWithUsedSlots(simUsedSlots, curQty, stackSize, rpgSlotCap);
-        if (room <= 0) continue;
-        const fit = Math.min(s.qty, room);
-        if (fit > 0) {
-          total += fit;
-          const nextQty = curQty + fit;
-          simUsedSlots +=
-            Math.ceil(nextQty / stackSize) - Math.ceil(curQty / stackSize);
-          if (simSeeds === null) simSeeds = { ...state.seedPouch };
-          simSeeds[s.id] = nextQty;
-        }
-      }
-    }
-  }
-
-  if (bag) {
-    let itemEntries: {
-      id: StorableItemId;
-      qty: number;
-      isCore: number;
-      tp: number;
-      rank: number;
-    }[] | null = null;
-    for (const k in bag) {
-      if (!Object.hasOwn(bag, k) || !isValidStorableItemId(k)) continue;
-      const v = bag[k];
-      if (!v || v <= 0) continue;
-      const def = ITEM_DEFINITIONS[k];
-      if (def.depot !== depot || def.pantryRations > 0) continue;
-      if (itemEntries === null) itemEntries = [];
-      itemEntries.push({
-        id: k,
-        qty: Math.floor(v),
-        isCore: isCoreMaterialId(k) ? 1 : 0,
-        tp: def.tradePoints,
-        rank: STORABLE_ITEM_SORT_RANK[k],
-      });
-    }
-    if (itemEntries !== null) {
-      if (itemEntries.length > 1) {
-        itemEntries.sort((a, b) => b.isCore - a.isCore || b.tp - a.tp || a.rank - b.rank);
-      }
-      for (let i = 0; i < itemEntries.length; i += 1) {
-        const e = itemEntries[i]!;
-        const inv = simInv ?? state.inventory;
-        const curQty = getItemCount(inv, e.id);
-        if (e.isCore === 1) {
-          const cap = Math.floor(materialCaps[e.id as CoreMaterialId] ?? 0);
-          const room = Math.max(0, cap - curQty);
-          if (room <= 0) continue;
-          const fit = Math.min(e.qty, room);
-          if (fit > 0) {
-            total += fit;
-            if (simInv === null) simInv = { ...state.inventory };
-            simInv[e.id] = curQty + fit;
-          }
-        } else {
-          const stackSize = rpgInventoryStackSizeFor({ kind: 'item', itemId: e.id });
-          const room = maxAddableWithUsedSlots(simUsedSlots, curQty, stackSize, rpgSlotCap);
-          if (room <= 0) continue;
-          const fit = Math.min(e.qty, room);
-          if (fit > 0) {
-            total += fit;
-            const nextQty = curQty + fit;
-            simUsedSlots +=
-              Math.ceil(nextQty / stackSize) - Math.ceil(curQty / stackSize);
-            if (simInv === null) simInv = { ...state.inventory };
-            simInv[e.id] = nextQty;
-          }
-        }
-      }
-    }
-  }
-
-  return total;
-}
 
 function greedyLoadHaulerCargo(
   state: TownState,
@@ -3971,19 +3876,15 @@ function greedyLoadHaulerCargo(
         const s = seedEntries[i]!;
         const budget = carryUnitsCap - carriedUnits;
         if (budget <= 0) break;
-        const stackSize = rpgInventoryStackSizeFor({ kind: 'seed', seedId: s.id });
         const curQty = getSeedCount(simSeeds ?? state.seedPouch, s.id);
-        const room = maxAddableWithUsedSlots(ensureUsedSlots(), curQty, stackSize, rpgSlotCap);
+        const room = Math.max(0, SEED_POUCH_MAX_PER_VARIETY - curQty);
         if (room <= 0) continue;
         const take = Math.min(s.qty, budget, room);
         if (take <= 0) continue;
         seedCargo[s.id] = take;
         carriedUnits += take;
-        const nextQty = curQty + take;
-        simUsedSlots +=
-          Math.ceil(nextQty / stackSize) - Math.ceil(curQty / stackSize);
         if (simSeeds === null) simSeeds = { ...state.seedPouch };
-        simSeeds[s.id] = nextQty;
+        simSeeds[s.id] = curQty + take;
         const left = s.qty - take;
         if (left > 0) remainingSeedsMut[s.id] = left;
         else delete remainingSeedsMut[s.id];
@@ -4064,45 +3965,150 @@ function greedyLoadHaulerCargo(
   };
 }
 
-function findBestHaulerTarget(
-  state: TownState,
+function computeHaulableDepotUnitsFast(
+  inv: ItemBag,
+  bag: ItemBag | undefined,
+  storedSeeds: SeedPouch | undefined,
   depot: StorageDepotFamily,
-  reservedTargets: ReadonlySet<string>,
   materialCaps: CoreMaterialCaps,
   rpgSlotCap: number,
-  _thLevel: number,
-  precomputedUsedSlots?: number,
-  collectibleTileIndices?: readonly number[],
-): PlacedBuilding | null {
-  let best: PlacedBuilding | null = null;
-  let bestUnits = 0;
-  let usedSlots = precomputedUsedSlots ?? -1;
-  const count = collectibleTileIndices ? collectibleTileIndices.length : state.tiles.length;
-
-  for (let i = 0; i < count; i += 1) {
-    const tileIdx = collectibleTileIndices ? collectibleTileIndices[i]! : i;
-    const b = state.tiles[tileIdx]!.building;
-    if (!b || !isCollectibleBuildingType(b.type)) continue;
-    if (depotFamilyForBuildingOutput(b.type) !== depot) continue;
-    if (reservedTargets.has(b.id)) continue;
-    if (usedSlots < 0 && depot === 'GRANARY_BARN') {
-      usedSlots = countUsedRpgInventorySlots(state.seedPouch, state.inventory);
-    }
-    const units = computeHaulableDepotUnits(
-      state,
-      b.storedItems,
-      b.storedSeeds,
-      depot,
-      materialCaps,
-      rpgSlotCap,
-      usedSlots >= 0 ? usedSlots : 0,
-    );
-    if (units > bestUnits) {
-      bestUnits = units;
-      best = b;
+  baseUsedSlots: number,
+  seedPouch: SeedPouch,
+): number {
+  let total = 0;
+  if (depot === 'GRANARY_BARN' && storedSeeds) {
+    for (const k in storedSeeds) {
+      if (!Object.hasOwn(storedSeeds, k) || !isValidSeedItemId(k)) continue;
+      const v = storedSeeds[k];
+      if (!v || v <= 0) continue;
+      const room = Math.max(0, SEED_POUCH_MAX_PER_VARIETY - getSeedCount(seedPouch, k));
+      total += Math.min(Math.floor(v), room);
     }
   }
-  return best;
+  if (bag) {
+    let simUsedSlots = baseUsedSlots;
+    let simInv: MutableItemBag | null = null;
+    for (const k in bag) {
+      if (!Object.hasOwn(bag, k) || !isValidStorableItemId(k)) continue;
+      const v = bag[k];
+      if (!v || v <= 0) continue;
+      const def = ITEM_DEFINITIONS[k];
+      if (def.depot !== depot || def.pantryRations > 0) continue;
+      const qty = Math.floor(v);
+      const curQty = getItemCount(simInv ?? inv, k);
+      if (isCoreMaterialId(k)) {
+        const cap = Math.floor(materialCaps[k] ?? 0);
+        const room = Math.max(0, cap - curQty);
+        if (room > 0) {
+          const fit = Math.min(qty, room);
+          total += fit;
+          if (simInv === null) simInv = { ...inv };
+          simInv[k] = curQty + fit;
+        }
+      } else {
+        const stackSize = rpgInventoryStackSizeFor({ kind: 'item', itemId: k });
+        const room = maxAddableWithUsedSlots(simUsedSlots, curQty, stackSize, rpgSlotCap);
+        if (room > 0) {
+          const fit = Math.min(qty, room);
+          total += fit;
+          const nextQty = curQty + fit;
+          simUsedSlots += Math.ceil(nextQty / stackSize) - Math.ceil(curQty / stackSize);
+          if (simInv === null) simInv = { ...inv };
+          simInv[k] = nextQty;
+        }
+      }
+    }
+  }
+  return total;
+}
+
+function fastManhattanLegSeconds(
+  fromB: Pick<PlacedBuilding, 'microRow' | 'microCol'>,
+  toB: Pick<PlacedBuilding, 'microRow' | 'microCol'>,
+  laden: boolean,
+  isWaterFetch: boolean,
+): number {
+  const microDist =
+    Math.abs(fromB.microRow - toB.microRow) + Math.abs(fromB.microCol - toB.microCol);
+  const worldDist = microDist * CELL_WORLD_SIZE;
+  const speed = isWaterFetch
+    ? laden
+      ? FARMER_WATER_SPEED_LADEN
+      : FARMER_WATER_SPEED_EMPTY
+    : laden
+      ? HAULER_SPEED_LADEN
+      : HAULER_SPEED_EMPTY;
+  const pause = isWaterFetch
+    ? laden
+      ? WATER_BARREL_POUR_PAUSE_SECONDS
+      : WATER_WELL_FILL_PAUSE_SECONDS
+    : HAULER_ACTION_PAUSE_SECONDS;
+  return Math.max(MIN_HAULER_LEG_SECONDS, worldDist / speed + pause);
+}
+
+/**
+ * Determines how many base units (`1..maxBatch`) of a workshop's `standingRecipeId`
+ * can safely auto-start right now (respecting input stock, Core Material caps OR
+ * RPG Bag `1 full stack` + `>= 2 free slots` guard, and local crate capacity).
+ */
+function computeStandingOrderMaxBatch(
+  workInv: ItemBag,
+  buildingStored: ItemBag,
+  buildingUnits: number,
+  maxLocalUnits: number,
+  b: PlacedBuilding,
+  recipeId: WorkshopRecipeId,
+  thLevel: number,
+  materialCaps: CoreMaterialCaps,
+  rpgSlotCap: number,
+  usedRpgSlots: number,
+): number {
+  const baseRecipe = WORKSHOP_RECIPES[recipeId];
+  if (!baseRecipe || baseRecipe.workshop !== (b.type as WorkshopBuildingType)) return 0;
+  if (thLevel < baseRecipe.unlockTownHallLevel) return 0;
+  if (b.level < baseRecipe.unlockBuildingLevel) return 0;
+  const outQtyBase = Math.max(1, baseRecipe.baseOutputQty);
+  const crateRoom = maxLocalUnits - buildingUnits;
+  if (crateRoom < outQtyBase) return 0;
+
+  const scaled = getScaledWorkshopRecipe(recipeId, b.level);
+  const maxBatch = Math.max(1, scaled.batchMultiplier);
+  let limit = Math.min(maxBatch, Math.floor(crateRoom / outQtyBase));
+
+  // Output cap guard (Core Material cap vs RPG Bag 1-stack + 2-free-slot guard)
+  const outItem = baseRecipe.outputItem;
+  if (isCoreMaterialId(outItem)) {
+    const ownedAndCrated = getItemCount(workInv, outItem) + getItemCount(buildingStored, outItem);
+    const matRoom = Math.max(0, Math.floor(materialCaps[outItem] ?? 0) - ownedAndCrated);
+    limit = Math.min(limit, Math.floor(matRoom / outQtyBase));
+  } else {
+    const stackSize = rpgInventoryStackSizeFor({ kind: 'item', itemId: outItem });
+    const ownedAndCrated = getItemCount(workInv, outItem) + getItemCount(buildingStored, outItem);
+    const targetRoom = Math.max(0, stackSize - ownedAndCrated);
+    if (targetRoom < outQtyBase) return 0;
+    const curInvQty = getItemCount(workInv, outItem);
+    const curSlotsForItem = curInvQty > 0 ? Math.ceil(curInvQty / stackSize) : 0;
+    const maxBatchForOneStack = Math.floor(targetRoom / outQtyBase);
+    // Reserve >= 2 free RPG Bag slots if starting this batch would consume a new slot
+    const projectedSlots = Math.ceil((curInvQty + maxBatchForOneStack * outQtyBase) / stackSize);
+    if (projectedSlots > curSlotsForItem && rpgSlotCap - usedRpgSlots < 2) {
+      return 0;
+    }
+    limit = Math.min(limit, maxBatchForOneStack);
+  }
+  if (limit < 1) return 0;
+
+  // Input stock limit
+  for (const k in baseRecipe.inputs) {
+    if (!Object.hasOwn(baseRecipe.inputs, k) || !isValidStorableItemId(k)) continue;
+    const need = baseRecipe.inputs[k];
+    if (!need || need <= 0) continue;
+    const have = getItemCount(workInv, k);
+    limit = Math.min(limit, Math.floor(have / need));
+    if (limit < 1) return 0;
+  }
+
+  return limit;
 }
 
 export function applyElapsedTrueTime(
@@ -4121,6 +4127,7 @@ export function applyElapsedTrueTime(
   const isNtpSynced = options.isNtpSynced ?? state.isNtpSynced;
   const simulateHaulers = options.simulateVirtualHaulers ?? true;
   const fastOffline = Boolean(options.fastOfflineCatchup) && simulateHaulers;
+  const fastTravel = Boolean(options.useFastTravelHeuristic) || fastOffline;
   const autoArrive = options.autoCompleteArrivedClearing ?? totalElapsedSec >= 30;
 
   if (totalElapsedSec <= 0) {
@@ -4130,52 +4137,170 @@ export function applyElapsedTrueTime(
     );
   }
 
-  const needsAutoArrivePatch =
-    autoArrive &&
-    state.tiles.some((t) => {
-      const b = t.building;
-      return b !== null && (b.builderArrived === false || b.workerArrived === false);
-    });
-  let cur: TownState = {
-    ...state,
-    pantryRations: Math.max(
-      0,
-      Math.min(MAX_WELL_FED_TOWN_FOOD_RATIONS, state.pantryRations),
-    ),
-    lastTrueTimestampMillis: targetTrueTimestampMillis,
-    lastClockSource: clockSource,
-    isNtpSynced,
-    ...(needsAutoArrivePatch
-      ? {
-          tiles: state.tiles.map((t) => {
-            const b = t.building;
-            if (!b || (b.builderArrived !== false && b.workerArrived !== false)) return t;
-            return {
-              ...t,
-              building: {
-                ...b,
-                ...(b.builderArrived === false ? { builderArrived: true } : {}),
-                ...(b.workerArrived === false ? { workerArrived: true } : {}),
-              },
-            };
-          }),
-        }
-      : {}),
+  // Single mutable working state allocated once per call — eliminates O(slices * tiles) cloning.
+  let workTiles: GridTile[] = state.tiles.slice();
+  let clonedBuildingFlags = new Uint8Array(workTiles.length);
+  const workInv: MutableItemBag = { ...state.inventory };
+  const workSeedPouch: MutableSeedPouch = { ...state.seedPouch };
+  const workEarned: MutableItemBag = {};
+  const haulerDropoffs: HaulerDropoffEvent[] = [];
+
+  type MutPlacedBuilding = { -readonly [K in keyof PlacedBuilding]: PlacedBuilding[K] };
+  type MutLivestockPen = { species: PlacedBuilding['livestock'] extends infer P ? (P extends { species: infer S } ? S : never) : never; cycleSecondsElapsed: number; yieldCycleCounter: number };
+
+  const getMutBuilding = (tileIdx: number): MutPlacedBuilding => {
+    const tile = workTiles[tileIdx]!;
+    if (clonedBuildingFlags[tileIdx] === 1) {
+      return tile.building as MutPlacedBuilding;
+    }
+    const orig = tile.building!;
+    const cloned: MutPlacedBuilding = {
+      ...orig,
+      storedItems: { ...orig.storedItems },
+      ...(orig.storedSeeds ? { storedSeeds: { ...orig.storedSeeds } } : {}),
+      ...(orig.cropBeds ? { cropBeds: orig.cropBeds.map((bed) => ({ ...bed })) } : {}),
+      ...(orig.craftQueue ? { craftQueue: orig.craftQueue.map((s) => ({ ...s })) } : {}),
+      ...(orig.livestock
+        ? {
+            livestock: {
+              species: orig.livestock.species,
+              cycleSecondsElapsed: orig.livestock.cycleSecondsElapsed,
+              yieldCycleCounter: orig.livestock.yieldCycleCounter,
+            },
+          }
+        : {}),
+    };
+    workTiles[tileIdx] = { ...tile, building: cloned };
+    clonedBuildingFlags[tileIdx] = 1;
+    return cloned;
   };
+
+  // Pre-seed per-building unit counts & tile indices
+  let buildingUnits = new Int32Array(workTiles.length);
+  const tileIndexByBuildingId = new Map<string, number>();
+  let buildingTileIndices: number[] = [];
+  let collectibleTileIndices: number[] = [];
+  let storageTileIndices: number[] = [];
+  let rawProducerTileIndices: number[] = [];
+  let wellTileIndex = -1;
+
+  const rebuildBuildingTileIndex = (): void => {
+    tileIndexByBuildingId.clear();
+    buildingTileIndices = [];
+    collectibleTileIndices = [];
+    storageTileIndices = [];
+    rawProducerTileIndices = [];
+    wellTileIndex = -1;
+    if (buildingUnits.length !== workTiles.length) {
+      buildingUnits = new Int32Array(workTiles.length);
+    }
+    for (let i = 0; i < workTiles.length; i += 1) {
+      const b = workTiles[i]!.building;
+      if (!b) continue;
+      if (autoArrive && (b.builderArrived === false || b.workerArrived === false)) {
+        const mb = getMutBuilding(i);
+        if (mb.builderArrived === false) mb.builderArrived = true;
+        if (mb.workerArrived === false) mb.workerArrived = true;
+      }
+      const curB = workTiles[i]!.building!;
+      tileIndexByBuildingId.set(curB.id, i);
+      buildingTileIndices.push(i);
+      if (isCollectibleBuildingType(curB.type)) {
+        collectibleTileIndices.push(i);
+        buildingUnits[i] = computeBagUnitCount(curB.storedItems);
+      }
+      if (isStorageBuildingType(curB.type)) storageTileIndices.push(i);
+      if (isRawProducerType(curB.type)) rawProducerTileIndices.push(i);
+      if (curB.type === 'TOWN_WELL') wellTileIndex = i;
+    }
+  };
+  rebuildBuildingTileIndex();
+
+  let usedRpgSlots = countUsedRpgInventorySlots(workSeedPouch, workInv);
+
+  const invAdd = (id: StorableItemId, qty: number): void => {
+    const n = Math.floor(qty);
+    if (n <= 0) return;
+    const prev = workInv[id] ?? 0;
+    const next = prev + n;
+    workInv[id] = next;
+    if (!isCoreMaterialId(id)) {
+      usedRpgSlots += rpgSlotDeltaForQtyChange(id, prev, next);
+    }
+  };
+  const invSub = (id: StorableItemId, qty: number): void => {
+    const n = Math.floor(qty);
+    if (n <= 0) return;
+    const prev = workInv[id] ?? 0;
+    const next = Math.max(0, prev - n);
+    if (next > 0) workInv[id] = next;
+    else delete workInv[id];
+    if (!isCoreMaterialId(id)) {
+      usedRpgSlots += rpgSlotDeltaForQtyChange(id, prev, next);
+    }
+  };
+  const earnedAdd = (id: StorableItemId, qty: number): void => {
+    const n = Math.floor(qty);
+    if (n <= 0) return;
+    workEarned[id] = (workEarned[id] ?? 0) + n;
+  };
+  const crateAdd = (tileIdx: number, mb: MutPlacedBuilding, id: StorableItemId, qty: number): void => {
+    const n = Math.floor(qty);
+    if (n <= 0) return;
+    const s = mb.storedItems as MutableItemBag;
+    s[id] = (s[id] ?? 0) + n;
+    buildingUnits[tileIdx] = (buildingUnits[tileIdx] ?? 0) + n;
+  };
+  const crateSeedAdd = (mb: MutPlacedBuilding, seedId: SeedItemId, qty: number): void => {
+    const n = Math.floor(qty);
+    if (n <= 0) return;
+    if (!mb.storedSeeds) mb.storedSeeds = {};
+    (mb.storedSeeds as MutableSeedPouch)[seedId] =
+      ((mb.storedSeeds as MutableSeedPouch)[seedId] ?? 0) + n;
+  };
+  const pouchAdd = (seedId: SeedItemId, qty: number): number => {
+    const n = Math.floor(qty);
+    if (n <= 0) return 0;
+    const curQ = workSeedPouch[seedId] ?? 0;
+    const fit = Math.min(n, Math.max(0, SEED_POUCH_MAX_PER_VARIETY - curQ));
+    if (fit > 0) workSeedPouch[seedId] = curQ + fit;
+    return fit;
+  };
+  const pouchSub = (seedId: SeedItemId, qty: number): void => {
+    const n = Math.floor(qty);
+    if (n <= 0) return;
+    const rem = (workSeedPouch[seedId] ?? 0) - n;
+    if (rem > 0) workSeedPouch[seedId] = rem;
+    else delete workSeedPouch[seedId];
+  };
+
+  let curTrees: WildTree[] = state.wildTrees as WildTree[];
+  let curObstacles: GroundObstacle[] = state.groundObstacles as GroundObstacle[];
+  let curPonds: NaturalPond[] = state.ponds as NaturalPond[];
+  let curNatureFinds: NatureFind[] = (state.natureFinds ?? []) as NatureFind[];
+  let pantryRations = Math.max(
+    0,
+    Math.min(MAX_WELL_FED_TOWN_FOOD_RATIONS, state.pantryRations),
+  );
+  let foodRem = pantryRations > 0 ? state.foodConsumptionRemainderSeconds : 0;
+  let worldClockSeconds = state.worldClockSeconds;
+  let dayNumber = state.dayNumber;
+  let regrowthRem = state.regrowthRemainderSeconds;
+  let regrowthRolls = state.regrowthRollCount;
+  let nfRem = state.natureFindRemainderSeconds ?? 0;
+  let nfRolls = state.natureFindRollCount ?? 0;
+  let harvestSerial = state.harvestSerial ?? 0;
+  let nextCraftSlotSerial = Math.max(1, Math.floor(state.nextCraftSlotSerial ?? 1));
+  let curMerchant: TravelingMerchantState | null | undefined = state.travelingMerchant;
+  let merchantLastRolledDay = state.merchantLastRolledDay ?? 0;
 
   let remainingSec = totalElapsedSec;
   let totalRationsConsumed = 0;
-  let earnedItems: ItemBag = {};
-  const haulerDropoffs: HaulerDropoffEvent[] = [];
 
-  // Consistent 300s max slice with event-aligned sub-slicing preserves exact 1s vs multi-day offline determinism
   const maxStep = 300;
   const minSplit = 1e-4;
 
-  // Per-pass walkability-versioned leg-duration caches: within `applyElapsedTrueTime`, road/obstacle
-  // walkability changes ONLY when a building finishes construction/TH expansion, a clearing job
-  // completes, or an outskirts regrowth cell directly touches a cached path — eliminating thousands of
-  // redundant A* searches across multi-hour offline catch-ups while staying 100% bit-for-bit identical.
+  // Walkability-versioned leg cache used ONLY when `!fastTravel` (interactive client ticks).
   interface CachedLegEntry {
     readonly durationSeconds: number;
     readonly pathCells: Set<number>;
@@ -4192,16 +4317,43 @@ export function applyElapsedTrueTime(
   let haulerLegCache = new Map<string, CachedLegEntry>();
   let waterLegCache = new Map<string, CachedLegEntry>();
   let walkGrid: WalkabilityGrid | null = null;
-  const ensureWalkGrid = (st: TownState): WalkabilityGrid => {
-    if (walkGrid === null) walkGrid = buildWalkabilityGrid(st);
+  const buildSnapshotView = (): TownState => ({
+    ...state,
+    tiles: workTiles,
+    inventory: workInv,
+    seedPouch: workSeedPouch,
+    pantryRations,
+    foodConsumptionRemainderSeconds: foodRem,
+    worldClockSeconds,
+    dayNumber,
+    regrowthRemainderSeconds: regrowthRem,
+    regrowthRollCount: regrowthRolls,
+    natureFinds: curNatureFinds,
+    natureFindRemainderSeconds: nfRem,
+    natureFindRollCount: nfRolls,
+    wildTrees: curTrees,
+    groundObstacles: curObstacles,
+    ponds: curPonds,
+    harvestSerial,
+    nextCraftSlotSerial,
+    travelingMerchant: curMerchant,
+    merchantLastRolledDay,
+    lastTrueTimestampMillis: targetTrueTimestampMillis,
+    lastClockSource: clockSource,
+    isNtpSynced,
+  });
+  const ensureWalkGrid = (): WalkabilityGrid => {
+    if (walkGrid === null) walkGrid = buildWalkabilityGrid(buildSnapshotView());
     return walkGrid;
   };
   const clearAllLegCaches = (): void => {
+    if (fastTravel) return;
     if (haulerLegCache.size > 0) haulerLegCache = new Map();
     if (waterLegCache.size > 0) waterLegCache = new Map();
     walkGrid = null;
   };
   const invalidateLegCachesAtFootprint = (mr: number, mc: number, size: number): void => {
+    if (fastTravel) return;
     if (walkGrid !== null) {
       markWalkabilityGridRectBlocked(walkGrid, mr, mc, size);
     }
@@ -4218,16 +4370,24 @@ export function applyElapsedTrueTime(
     }
   };
 
-  const getCachedHaulerLegDuration = (
-    st: TownState,
+  const getLegDurationHauler = (
     sb: PlacedBuilding,
     tb: PlacedBuilding,
     laden: boolean,
   ): number => {
+    if (fastTravel) {
+      return fastManhattanLegSeconds(sb, tb, laden, false);
+    }
     const key = `${sb.id}:${tb.id}:${laden ? 1 : 0}`;
     let entry = haulerLegCache.get(key);
     if (entry === undefined) {
-      const plan = computeHaulerLegPlanWithGrid(ensureWalkGrid(st), st, sb, tb, laden);
+      const plan = computeHaulerLegPlanWithGrid(
+        ensureWalkGrid(),
+        buildSnapshotView(),
+        sb,
+        tb,
+        laden,
+      );
       entry = {
         durationSeconds: plan.durationSeconds,
         pathCells: buildPackedPathSet(plan.path),
@@ -4237,23 +4397,24 @@ export function applyElapsedTrueTime(
     return entry.durationSeconds;
   };
 
-  const getCachedWaterLegDuration = (
-    st: TownState,
+  const getLegDurationWater = (
     farm: PlacedBuilding,
     wellBld: PlacedBuilding,
     laden: boolean,
   ): number => {
-    if (fastOffline) {
-      const dist =
-        Math.abs(farm.microRow - wellBld.microRow) +
-        Math.abs(farm.microCol - wellBld.microCol);
-      const speed = laden ? 1.9 : 2.3;
-      return Math.max(MIN_HAULER_LEG_SECONDS, dist / speed);
+    if (fastTravel) {
+      return fastManhattanLegSeconds(farm, wellBld, laden, true);
     }
     const key = `${farm.id}:${wellBld.id}:${laden ? 1 : 0}`;
     let entry = waterLegCache.get(key);
     if (entry === undefined) {
-      const plan = computeWaterFetchLegPlanWithGrid(ensureWalkGrid(st), st, farm, wellBld, laden);
+      const plan = computeWaterFetchLegPlanWithGrid(
+        ensureWalkGrid(),
+        buildSnapshotView(),
+        farm,
+        wellBld,
+        laden,
+      );
       entry = {
         durationSeconds: plan.durationSeconds,
         pathCells: buildPackedPathSet(plan.waypoints),
@@ -4263,63 +4424,62 @@ export function applyElapsedTrueTime(
     return entry.durationSeconds;
   };
 
-  let cachedMaterialCaps = calculateCoreMaterialCaps(cur);
-  let cachedRpgSlotCap = calculateRpgInventorySlotCap(cur);
-  let cachedThLevel = getTownHallLevel(cur);
-  let cachedHungerInterval = Math.max(1, effectiveHungerEffortIntervalSeconds(cur));
-  const computeStorageDepotFlags = (tiles: readonly GridTile[]) => {
+  const calcCapsView = (): TownState => ({ ...state, tiles: workTiles });
+  let cachedMaterialCaps = calculateCoreMaterialCaps(calcCapsView());
+  let cachedRpgSlotCap = calculateRpgInventorySlotCap(calcCapsView());
+  let cachedThLevel = getTownHallLevel(calcCapsView());
+  let cachedHungerInterval = Math.max(1, effectiveHungerEffortIntervalSeconds({ tiles: workTiles }));
+
+  const computeDepotFlags = () => {
     let hasBarn = false;
     let hasWood = false;
     let hasStone = false;
-    for (let i = 0; i < tiles.length; i += 1) {
-      const sb = tiles[i]!.building;
-      if (
-        !sb ||
-        !isStorageBuildingType(sb.type) ||
-        !isBuildingOperational(sb) ||
-        sb.assignedWorkers <= 0
-      ) {
-        continue;
-      }
+    for (let i = 0; i < storageTileIndices.length; i += 1) {
+      const sb = workTiles[storageTileIndices[i]!]!.building;
+      if (!sb || !isBuildingOperational(sb) || sb.assignedWorkers <= 0) continue;
       if (sb.type === 'GRANARY_BARN') {
         hasBarn = true;
-      } else if (
-        sb.workerArrived !== false &&
-        !options.pausedHaulerStorageIds?.has(sb.id)
-      ) {
+      } else if (sb.workerArrived !== false && !options.pausedHaulerStorageIds?.has(sb.id)) {
         if (sb.type === 'WOOD_STORAGE') hasWood = true;
         else if (sb.type === 'STONE_STORAGE') hasStone = true;
       }
     }
     return { hasBarn, hasWood, hasStone };
   };
-  let depotFlags = computeStorageDepotFlags(cur.tiles);
-  let cachedHasOperationalStaffedBarn = depotFlags.hasBarn;
-  const tileIndexByBuildingId = new Map<string, number>();
-  let buildingTileIndices: number[] = [];
-  let collectibleTileIndices: number[] = [];
-  let storageTileIndices: number[] = [];
-  let rawProducerTileIndices: number[] = [];
-  let wellTileIndex = -1;
-  const rebuildBuildingTileIndex = (tiles: readonly GridTile[]): void => {
-    tileIndexByBuildingId.clear();
-    buildingTileIndices = [];
-    collectibleTileIndices = [];
-    storageTileIndices = [];
-    rawProducerTileIndices = [];
-    wellTileIndex = -1;
-    for (let i = 0; i < tiles.length; i += 1) {
-      const b = tiles[i]!.building;
-      if (!b) continue;
-      tileIndexByBuildingId.set(b.id, i);
-      buildingTileIndices.push(i);
-      if (isCollectibleBuildingType(b.type)) collectibleTileIndices.push(i);
-      if (isStorageBuildingType(b.type)) storageTileIndices.push(i);
-      if (isRawProducerType(b.type)) rawProducerTileIndices.push(i);
-      if (b.type === 'TOWN_WELL') wellTileIndex = i;
+  let depotFlags = computeDepotFlags();
+
+  const findBestTargetFast = (
+    depot: StorageDepotFamily,
+    reservedTargets: ReadonlySet<string>,
+  ): { readonly tileIdx: number; readonly building: PlacedBuilding } | null => {
+    let bestIdx = -1;
+    let bestB: PlacedBuilding | null = null;
+    let bestUnits = 0;
+    for (let i = 0; i < collectibleTileIndices.length; i += 1) {
+      const tIdx = collectibleTileIndices[i]!;
+      const b = workTiles[tIdx]!.building;
+      if (!b || (buildingUnits[tIdx] ?? 0) <= 0 && !b.storedSeeds) continue;
+      if (depotFamilyForBuildingOutput(b.type) !== depot) continue;
+      if (reservedTargets.has(b.id)) continue;
+      const units = computeHaulableDepotUnitsFast(
+        workInv,
+        b.storedItems,
+        b.storedSeeds,
+        depot,
+        cachedMaterialCaps,
+        cachedRpgSlotCap,
+        usedRpgSlots,
+        workSeedPouch,
+      );
+      if (units > bestUnits) {
+        bestUnits = units;
+        bestIdx = tIdx;
+        bestB = b;
+      }
     }
+    return bestB ? { tileIdx: bestIdx, building: bestB } : null;
   };
-  rebuildBuildingTileIndex(cur.tiles);
+
   let treeLoopDirty = true;
   let hasActiveTreeWork = true;
   let obsLoopDirty = true;
@@ -4327,241 +4487,159 @@ export function applyElapsedTrueTime(
   let pondLoopDirty = true;
   let hasActivePondWork = true;
   let regrowthAtCap = false;
-  const fastActiveMaxStep = 7200;
+  let anyBuildingCompletedEver = false;
+  const fastActiveMaxStep = 28_800;
 
   while (remainingSec > 1e-6) {
+    const hungerMult = describeTownAppetite(pantryRations).speedMultiplier;
+    const sliceHungerInterval = cachedHungerInterval;
+    const canDrainHunger = pantryRations > 0;
+
+    let activeContinuousRate = 0;
+    if (canDrainHunger) {
+      for (let bi = 0; bi < buildingTileIndices.length; bi += 1) {
+        const ti = buildingTileIndices[bi]!;
+        const b = workTiles[ti]!.building;
+        if (!b || !isBuildingOperational(b) || b.assignedWorkers <= 0 || b.workerArrived === false) {
+          continue;
+        }
+        if (isRawProducerType(b.type)) {
+          if ((buildingUnits[ti] ?? 0) < buildingMaxLocalUnits(b)) {
+            activeContinuousRate += buildingProductionSpeedMultiplier(b) * hungerMult;
+          }
+        } else if (
+          isWorkshopBuildingType(b.type) &&
+          b.type !== 'BAKERY' &&
+          b.type !== 'SMOKEHOUSE' &&
+          (b.craftQueue?.length ?? 0) > 0 &&
+          (buildingUnits[ti] ?? 0) < buildingMaxLocalUnits(b)
+        ) {
+          activeContinuousRate += 0.5 * buildingProductionSpeedMultiplier(b) * hungerMult;
+        }
+      }
+    }
+
     const hasActiveWoodHaulerWithRoom =
       fastOffline &&
       depotFlags.hasWood &&
-      getItemCount(cur.inventory, 'WOOD') < cachedMaterialCaps.WOOD;
+      getItemCount(workInv, 'WOOD') < cachedMaterialCaps.WOOD;
     const hasActiveStoneHaulerWithRoom =
       fastOffline &&
       depotFlags.hasStone &&
-      getItemCount(cur.inventory, 'STONE') < cachedMaterialCaps.STONE;
+      getItemCount(workInv, 'STONE') < cachedMaterialCaps.STONE;
 
     let dt: number;
     if (!fastOffline) {
       dt = Math.min(remainingSec, maxStep);
-    } else if (remainingSec > FULL_DAY_NIGHT_CYCLE_SECONDS + fastActiveMaxStep) {
-      dt = remainingSec - FULL_DAY_NIGHT_CYCLE_SECONDS;
-      if (hasActiveWoodHaulerWithRoom || hasActiveStoneHaulerWithRoom) {
-        dt = Math.min(dt, fastActiveMaxStep);
-      }
+    } else if (remainingSec > fastActiveMaxStep) {
+      dt =
+        hasActiveWoodHaulerWithRoom || hasActiveStoneHaulerWithRoom
+          ? fastActiveMaxStep
+          : remainingSec;
     } else {
-      dt = Math.min(remainingSec, maxStep);
+      dt = remainingSec;
     }
+
     const proposeSplit = (candidate: number): void => {
       if (Number.isFinite(candidate) && candidate > minSplit && candidate < dt) {
         dt = candidate;
       }
     };
 
-    // Sub-slice cleanly at discrete transition boundaries inside `(minSplit, dt)`
-    if (!fastOffline || remainingSec <= FULL_DAY_NIGHT_CYCLE_SECONDS + maxStep) {
-      const curWc = normalizeCycleSeconds(cur.worldClockSeconds);
-      const toClockBoundary =
+    // Only split on fine-grained boundaries during interactive (`!fastOffline`) ticks
+    if (!fastOffline) {
+      const curWc = normalizeCycleSeconds(worldClockSeconds);
+      proposeSplit(
         curWc < DAY_DURATION_SECONDS
           ? DAY_DURATION_SECONDS - curWc
-          : FULL_DAY_NIGHT_CYCLE_SECONDS - curWc;
-      proposeSplit(toClockBoundary);
-    }
-    if (!fastOffline || !regrowthAtCap) {
-      proposeSplit(TREE_REGROWTH_INTERVAL_SECONDS - cur.regrowthRemainderSeconds);
-    }
-    if (!fastOffline || (cur.natureFinds?.length ?? 0) < MAX_ACTIVE_NATURE_FINDS) {
-      proposeSplit(
-        NATURE_FIND_SPAWN_INTERVAL_SECONDS - (cur.natureFindRemainderSeconds ?? 0),
+          : FULL_DAY_NIGHT_CYCLE_SECONDS - curWc,
       );
+      proposeSplit(TREE_REGROWTH_INTERVAL_SECONDS - regrowthRem);
+      proposeSplit(NATURE_FIND_SPAWN_INTERVAL_SECONDS - nfRem);
     }
 
-    const hungerMult = hungerProductionMultiplier(cur);
-    const sliceHungerInterval = cachedHungerInterval;
-    const canDrainHunger = cur.pantryRations > 0;
-    const activeContinuousRate = canDrainHunger
-      ? computeActiveContinuousWorkRate(cur, buildingTileIndices)
-      : 0;
     if (canDrainHunger && activeContinuousRate > 0) {
       const toNextHungerSplit = fastOffline
-        ? (cur.pantryRations * sliceHungerInterval -
-            cur.foodConsumptionRemainderSeconds) /
-          activeContinuousRate
-        : (sliceHungerInterval - cur.foodConsumptionRemainderSeconds) /
-          activeContinuousRate;
+        ? (pantryRations * sliceHungerInterval - foodRem) / activeContinuousRate
+        : (sliceHungerInterval - foodRem) / activeContinuousRate;
       proposeSplit(toNextHungerSplit);
     }
 
-    const well = wellTileIndex >= 0 ? (cur.tiles[wellTileIndex]?.building ?? null) : null;
+    const well = wellTileIndex >= 0 ? (workTiles[wellTileIndex]?.building ?? null) : null;
 
+    // Split ONLY on construction completion (and Town Food depletion) when `fastOffline || fastTravel`!
+    // Every raw producer, bed, pen, and workshop already advances accurately across arbitrary `dt` in Sections 3B–3E.
     for (let bi = 0; bi < buildingTileIndices.length; bi += 1) {
-      const b = cur.tiles[buildingTileIndices[bi]!]!.building;
+      const tileIdx = buildingTileIndices[bi]!;
+      const b = workTiles[tileIdx]!.building;
       if (!b) continue;
-
       if (b.isUnderConstruction) {
         if (b.builderArrived !== false) {
           proposeSplit(b.constructionSecondsRemaining);
         }
         continue;
       }
+      if (fastOffline || fastTravel || b.assignedWorkers <= 0 || b.workerArrived === false) continue;
 
-      if (b.assignedWorkers <= 0 || b.workerArrived === false) {
-        continue;
-      }
-
-      if (isRawProducerType(b.type) && !isBuildingStorageFull(b)) {
+      if (isRawProducerType(b.type) && (buildingUnits[tileIdx] ?? 0) < buildingMaxLocalUnits(b)) {
         const cycle = rimProductionCycleSeconds();
-        const effectiveSpeed = buildingProductionSpeedMultiplier(b) * hungerMult;
-        if (effectiveSpeed > 0) {
-          const continuouslyHauledInFastSlice =
-            fastOffline &&
-            ((b.type === 'LOGGING_CAMP' && hasActiveWoodHaulerWithRoom) ||
-              (b.type === 'STONE_QUARRY' && hasActiveStoneHaulerWithRoom));
-          if (!fastOffline) {
-            proposeSplit((cycle - b.cycleSecondsElapsed) / effectiveSpeed);
-          }
-          if (!continuouslyHauledInFastSlice) {
-            const perCycle = rimOutputPerCycleForLevel(b.level);
-            const remUnits = Math.max(
-              0,
-              buildingMaxLocalUnits(b) - computeBagUnitCount(b.storedItems),
-            );
-            if (perCycle > 0 && remUnits > 0) {
-              const cyclesToFull = Math.ceil(remUnits / perCycle);
-              proposeSplit((cyclesToFull * cycle - b.cycleSecondsElapsed) / effectiveSpeed);
-            }
-          }
+        const effSpeed = buildingProductionSpeedMultiplier(b) * hungerMult;
+        if (effSpeed > 0) {
+          proposeSplit((cycle - b.cycleSecondsElapsed) / effSpeed);
         }
-        continue;
-      }
-
-      if (b.type === 'FARM_PLOT') {
-        const beds = expandFarmBedsForLevel(b.cropBeds, b.level);
-        const waterMax = farmMaxWaterForLevel(b.level);
-        const waterCur = Math.min(waterMax, Math.max(0, b.waterCurrent ?? waterMax));
-        const threshold = farmWaterRefillThreshold(b.level);
+      } else if (b.type === 'FARM_PLOT') {
+        const beds = b.cropBeds ?? [];
         const waterPaused = options.pausedWaterFarmIds?.has(b.id) ?? false;
-        const hasGrowingBeds = beds.some(
-          (bed) =>
-            bed.seedId !== null &&
-            bed.totalSeconds > 0 &&
-            bed.elapsedSeconds + 1e-7 < bed.totalSeconds,
-        );
-
-        if (b.assignedWorkers === 1) {
-          if (b.waterTrip != null) {
-            if (!waterPaused) {
-              proposeSplit(b.waterTrip.legTotalSeconds - b.waterTrip.legElapsedSeconds);
-            }
-          } else if (hasGrowingBeds) {
-            const rate = hungerMult;
-            for (const bed of beds) {
-              if (
-                !bed.seedId ||
-                bed.totalSeconds <= 0 ||
-                bed.elapsedSeconds + 1e-7 >= bed.totalSeconds
-              ) {
-                continue;
-              }
-              proposeSplit((bed.totalSeconds - bed.elapsedSeconds) / rate);
-            }
-          } else if (
-            !waterPaused &&
-            waterCur <= threshold &&
-            waterCur < waterMax &&
-            well !== null
-          ) {
-            proposeSplit(getCachedWaterLegDuration(cur, b, well, false));
-          }
-        } else {
-          const willStartWaterTrip =
-            b.waterTrip == null &&
-            !waterPaused &&
-            waterCur <= threshold &&
-            waterCur < waterMax &&
-            well !== null;
-          const hasActiveWaterTrip = b.waterTrip != null || willStartWaterTrip;
-          if (!waterPaused) {
-            if (b.waterTrip != null) {
-              proposeSplit(b.waterTrip.legTotalSeconds - b.waterTrip.legElapsedSeconds);
-            } else if (willStartWaterTrip && well !== null) {
-              proposeSplit(getCachedWaterLegDuration(cur, b, well, false));
-            }
-          }
-          if (hasGrowingBeds) {
-            const baseRate = hasActiveWaterTrip ? 1.0 : buildingProductionSpeedMultiplier(b);
-            const rate = baseRate * hungerMult;
-            for (const bed of beds) {
-              if (
-                !bed.seedId ||
-                bed.totalSeconds <= 0 ||
-                bed.elapsedSeconds + 1e-7 >= bed.totalSeconds
-              ) {
-                continue;
-              }
+        const rate =
+          b.assignedWorkers >= 2 && b.waterTrip == null
+            ? buildingProductionSpeedMultiplier(b) * hungerMult
+            : hungerMult;
+        if (b.waterTrip != null && !waterPaused) {
+          proposeSplit(b.waterTrip.legTotalSeconds - b.waterTrip.legElapsedSeconds);
+        }
+        if (b.assignedWorkers >= 2 || b.waterTrip == null) {
+          for (let j = 0; j < beds.length; j += 1) {
+            const bed = beds[j]!;
+            if (bed.seedId && bed.totalSeconds > 0 && bed.elapsedSeconds + 1e-7 < bed.totalSeconds) {
               proposeSplit((bed.totalSeconds - bed.elapsedSeconds) / rate);
             }
           }
         }
-        continue;
-      }
-
-      if (isLivestockBuildingType(b.type) && b.livestock) {
-        const species = BUILDING_DEFINITIONS[b.type].blueprint.livestockSpecies;
-        if (species) {
-          const spec = LIVESTOCK_SPECS[species];
-          for (const a of b.livestock.animals) {
-            if (a.stage === 'BABY') {
-              proposeSplit((spec.babyGrowSeconds - a.cycleElapsedSeconds) / hungerMult);
-            }
-          }
-          if (b.livestock.troughFeed >= spec.feedPerCycle) {
-            const ongoingUnits =
-              spec.ongoingYieldItem && spec.ongoingYieldQty > 0 ? spec.ongoingYieldQty : 0;
-            const crateBlocksOngoing =
-              ongoingUnits > 0 &&
-              computeBagUnitCount(b.storedItems) + ongoingUnits > buildingMaxLocalUnits(b);
-            if (!crateBlocksOngoing) {
-              for (const a of b.livestock.animals) {
-                if (a.stage === 'ADULT') {
-                  proposeSplit((spec.cycleSeconds - a.cycleElapsedSeconds) / hungerMult);
-                }
-              }
-            }
-          }
+      } else if (isLivestockBuildingType(b.type) && b.livestock) {
+        const species = BUILDING_DEFINITIONS[b.type].blueprint.livestockSpecies!;
+        const spec = LIVESTOCK_SPECS[species];
+        const primaryUnits = primaryYieldPerCycleForLevel(species, b.level);
+        if ((buildingUnits[tileIdx] ?? 0) + primaryUnits <= buildingMaxLocalUnits(b)) {
+          proposeSplit((spec.cycleSeconds - b.livestock.cycleSecondsElapsed) / hungerMult);
         }
-        continue;
-      }
-
-      if (isWorkshopBuildingType(b.type)) {
-        const queue = b.craftQueue ?? [];
-        if (queue.length > 0 && !isBuildingStorageFull(b)) {
-          const head = queue[0]!;
+      } else if (isWorkshopBuildingType(b.type)) {
+        const q = b.craftQueue;
+        if (q && q.length > 0 && (buildingUnits[tileIdx] ?? 0) < buildingMaxLocalUnits(b)) {
+          const head = q[0]!;
           proposeSplit((head.totalSeconds - head.elapsedSeconds) / hungerMult);
         }
       }
     }
 
-    // Pre-pass hauler splits & track which storage depots already had haulable cargo at slice start
     const preReadyHaulerDepots = new Set<string>();
     if (simulateHaulers && !fastOffline) {
-      const preMaterialCaps = cachedMaterialCaps;
-      const preRpgSlotCap = cachedRpgSlotCap;
-      const preBarnUsedSlots = cachedHasOperationalStaffedBarn
-        ? countUsedRpgInventorySlots(cur.seedPouch, cur.inventory)
-        : 0;
       const preReserved = new Set<string>();
+      let anyCrateNonEmpty = false;
+      for (let i = 0; i < collectibleTileIndices.length; i += 1) {
+        const ti = collectibleTileIndices[i]!;
+        if ((buildingUnits[ti] ?? 0) > 0 || workTiles[ti]!.building?.storedSeeds) {
+          anyCrateNonEmpty = true;
+          break;
+        }
+      }
       for (let si = 0; si < storageTileIndices.length; si += 1) {
-        const sb = cur.tiles[storageTileIndices[si]!]!.building;
-        if (
-          sb &&
-          isBuildingOperational(sb) &&
-          sb.assignedWorkers > 0 &&
-          sb.haulerTrip?.targetBuildingId
-        ) {
+        const sb = workTiles[storageTileIndices[si]!]!.building;
+        if (sb && isBuildingOperational(sb) && sb.assignedWorkers > 0 && sb.haulerTrip?.targetBuildingId) {
           preReserved.add(sb.haulerTrip.targetBuildingId);
         }
       }
       for (let si = 0; si < storageTileIndices.length; si += 1) {
-        const sb = cur.tiles[storageTileIndices[si]!]!.building;
+        const sb = workTiles[storageTileIndices[si]!]!.building;
         if (
           !sb ||
           !isBuildingOperational(sb) ||
@@ -4573,91 +4651,71 @@ export function applyElapsedTrueTime(
         }
         if (sb.haulerTrip != null) {
           preReadyHaulerDepots.add(sb.id);
-          proposeSplit(sb.haulerTrip.legTotalSeconds - sb.haulerTrip.legElapsedSeconds);
-        } else {
+          if (!fastTravel) proposeSplit(sb.haulerTrip.legTotalSeconds - sb.haulerTrip.legElapsedSeconds);
+        } else if (anyCrateNonEmpty) {
           const depot = storageDepotForBuildingType(sb.type);
           if (!depot) continue;
-          const target = findBestHaulerTarget(
-            cur,
-            depot,
-            preReserved,
-            preMaterialCaps,
-            preRpgSlotCap,
-            cachedThLevel,
-            preBarnUsedSlots,
-            collectibleTileIndices,
-          );
+          const target = findBestTargetFast(depot, preReserved);
           if (target) {
-            preReserved.add(target.id);
+            preReserved.add(target.building.id);
             preReadyHaulerDepots.add(sb.id);
-            proposeSplit(getCachedHaulerLegDuration(cur, sb, target, false));
+            if (!fastTravel) proposeSplit(getLegDurationHauler(sb, target.building, false));
           }
         }
       }
     }
 
-    if (treeLoopDirty || hasActiveTreeWork) {
-      for (const tree of cur.wildTrees) {
-        if (tree.clearingJob && (tree.clearingJob.workerArrived || autoArrive)) {
-          proposeSplit(tree.clearingJob.remainingSeconds / hungerMult);
-        } else if (fastOffline && !tree.clearingJob) {
-          const tSpec = TREE_STAGE_SPECS[tree.stage];
-          if (tSpec.nextStage && tSpec.growthToNextSeconds) {
-            proposeSplit(tSpec.growthToNextSeconds - tree.growthSecondsElapsed);
+    if (!fastOffline && !fastTravel) {
+      if (treeLoopDirty || hasActiveTreeWork) {
+        for (let i = 0; i < curTrees.length; i += 1) {
+          const tree = curTrees[i]!;
+          if (tree.clearingJob && (tree.clearingJob.workerArrived || autoArrive)) {
+            proposeSplit(tree.clearingJob.remainingSeconds / hungerMult);
           }
         }
       }
-    }
-    if (obsLoopDirty || hasActiveObsWork) {
-      for (const obs of cur.groundObstacles) {
-        if (obs.clearingJob && (obs.clearingJob.workerArrived || autoArrive)) {
-          proposeSplit(obs.clearingJob.remainingSeconds / hungerMult);
+      if (obsLoopDirty || hasActiveObsWork) {
+        for (let i = 0; i < curObstacles.length; i += 1) {
+          const obs = curObstacles[i]!;
+          if (obs.clearingJob && (obs.clearingJob.workerArrived || autoArrive)) {
+            proposeSplit(obs.clearingJob.remainingSeconds / hungerMult);
+          }
         }
       }
-    }
-    if (pondLoopDirty || hasActivePondWork) {
-      for (const pond of cur.ponds) {
-        if (pond.clearingJob && (pond.clearingJob.workerArrived || autoArrive)) {
-          proposeSplit(pond.clearingJob.remainingSeconds / hungerMult);
+      if (pondLoopDirty || hasActivePondWork) {
+        for (let i = 0; i < curPonds.length; i += 1) {
+          const pond = curPonds[i]!;
+          if (pond.clearingJob && (pond.clearingJob.workerArrived || autoArrive)) {
+            proposeSplit(pond.clearingJob.remainingSeconds / hungerMult);
+          }
         }
       }
     }
 
     remainingSec = Math.max(0, remainingSec - dt);
 
-    // 1. Advance 45m Day/Night world clock (Merchant roll runs at end of slice after TH completions!)
-    const rawClk = advanceWorldClock(cur.worldClockSeconds, cur.dayNumber, dt);
-    let nextWc = rawClk.worldClockSeconds;
-    let nextDay = rawClk.dayNumber;
-    if (Math.abs(nextWc - DAY_DURATION_SECONDS) < 1e-6) {
-      nextWc = DAY_DURATION_SECONDS;
-    } else if (FULL_DAY_NIGHT_CYCLE_SECONDS - nextWc < 1e-6) {
-      nextWc = 0;
-      nextDay += 1;
+    // 1. Advance 45m Day/Night world clock
+    const rawClk = advanceWorldClock(worldClockSeconds, dayNumber, dt);
+    worldClockSeconds = rawClk.worldClockSeconds;
+    dayNumber = rawClk.dayNumber;
+    if (Math.abs(worldClockSeconds - DAY_DURATION_SECONDS) < 1e-6) {
+      worldClockSeconds = DAY_DURATION_SECONDS;
+    } else if (FULL_DAY_NIGHT_CYCLE_SECONDS - worldClockSeconds < 1e-6) {
+      worldClockSeconds = 0;
+      dayNumber += 1;
     }
-    cur = {
-      ...cur,
-      worldClockSeconds: nextWc,
-      dayNumber: nextDay,
-    };
 
-    // 2. Smooth Effort-Based Appetite Accumulator (`slicePantry` clamped strictly to `[0, MAX_WELL_FED_TOWN_FOOD_RATIONS]`)
-    let slicePantry = cur.pantryRations;
-    let foodRem = slicePantry > 0 ? cur.foodConsumptionRemainderSeconds : 0;
+    // 2. Smooth Effort-Based Appetite Accumulator
     const applyHungerEffortSeconds = (effortSec: number): void => {
-      if (effortSec <= 0 || slicePantry <= 0) return;
+      if (effortSec <= 0 || pantryRations <= 0) return;
       foodRem += effortSec;
       const whole = Math.floor((foodRem + 1e-9) / sliceHungerInterval);
       if (whole > 0) {
-        const deducted = Math.min(slicePantry, whole);
-        slicePantry -= deducted;
+        const deducted = Math.min(pantryRations, whole);
+        pantryRations -= deducted;
         totalRationsConsumed += deducted;
-        if (slicePantry <= 0) {
-          foodRem = 0;
-        } else {
-          foodRem = Math.max(0, foodRem - whole * sliceHungerInterval);
-          if (foodRem < 1e-9) foodRem = 0;
-        }
+        foodRem = pantryRations <= 0 ? 0 : Math.max(0, foodRem - whole * sliceHungerInterval);
+        if (foodRem < 1e-9) foodRem = 0;
       }
     };
     const applyRationPointCost = (points: number): void => {
@@ -4669,787 +4727,621 @@ export function applyElapsedTrueTime(
       applyHungerEffortSeconds(dt * activeContinuousRate);
     }
 
-    let nextInventory = cur.inventory;
-    let nextSeedPouch = cur.seedPouch;
-    let harvestSerial = cur.harvestSerial ?? 0;
     let thExpandedTo: number | null = null;
     let anyBuildingCompletedInSlice = false;
-    const hasOperationalStaffedBarn = cachedHasOperationalStaffedBarn;
 
-    // 4. Step Buildings: Construction/Upgrades, Rim Camps/Quarries, Farm Plots (+ Water Trips), Livestock, Workshops
-    let workingTiles: GridTile[] | null = null;
-    const baseTiles = cur.tiles;
-    const commitTile = (idx: number, next: GridTile): void => {
-      if (next === baseTiles[idx]) return;
-      if (workingTiles === null) workingTiles = baseTiles.slice();
-      workingTiles[idx] = next;
-    };
+    // 3. Step Buildings in place on mutable working clones
     for (let bi = 0; bi < buildingTileIndices.length; bi += 1) {
       const tileIdx = buildingTileIndices[bi]!;
-      const tile = baseTiles[tileIdx]!;
-      const b = tile.building;
+      const b = workTiles[tileIdx]!.building;
       if (!b) continue;
 
-      // 4A. Construction / Upgrade timer (continues even at 0 Food so towns can always build Farm/Bakery!)
+      // 3A. Construction / Upgrade timer
       if (b.isUnderConstruction) {
         if (b.builderArrived === false) continue;
-        const rem = b.constructionSecondsRemaining - dt;
+        const mb = getMutBuilding(tileIdx);
+        const rem = mb.constructionSecondsRemaining - dt;
         if (rem > 1e-7) {
-          commitTile(tileIdx, {
-            ...tile,
-            building: { ...b, constructionSecondsRemaining: rem },
-          });
+          mb.constructionSecondsRemaining = rem;
           continue;
         }
-        const wasUpgrading = b.isUpgrading;
-        const completedLevel = wasUpgrading ? b.level + 1 : b.level;
+        const wasUpgrading = mb.isUpgrading;
+        const completedLevel = wasUpgrading ? mb.level + 1 : mb.level;
         anyBuildingCompletedInSlice = true;
+        anyBuildingCompletedEver = true;
         clearAllLegCaches();
-        if (b.type === 'TOWN_HALL' && wasUpgrading) {
-          thExpandedTo = completedLevel;
-        }
+        if (mb.type === 'TOWN_HALL' && wasUpgrading) thExpandedTo = completedLevel;
         applyHungerEffortSeconds(
           wasUpgrading
             ? UPGRADE_COMPLETION_HUNGER_EFFORT_SECONDS
             : BUILD_COMPLETION_HUNGER_EFFORT_SECONDS,
         );
-        const updatedBeds =
-          b.type === 'FARM_PLOT'
-            ? expandFarmBedsForLevel(b.cropBeds, completedLevel)
-            : b.cropBeds;
-        const updatedWaterCurrent =
-          b.type === 'FARM_PLOT'
-            ? wasUpgrading
-              ? Math.min(
-                  farmMaxWaterForLevel(completedLevel),
-                  (b.waterCurrent ?? farmMaxWaterForLevel(b.level)) +
-                    Math.max(
-                      0,
-                      farmMaxWaterForLevel(completedLevel) - farmMaxWaterForLevel(b.level),
-                    ),
-                )
-              : farmMaxWaterForLevel(completedLevel)
-            : undefined;
-        const penSpecies = BUILDING_DEFINITIONS[b.type].blueprint.livestockSpecies;
-        const starterPen =
-          !wasUpgrading && completedLevel === 1 && penSpecies
-            ? createStarterLivestockPen(penSpecies)
-            : undefined;
-        commitTile(tileIdx, {
-          ...tile,
-          building: {
-            ...b,
-            level: completedLevel,
-            customName:
-              b.type === 'TOWN_HALL' ? `Town Hall Lv.${completedLevel}` : b.customName,
-            isUnderConstruction: false,
-            isUpgrading: false,
-            builderArrived: undefined,
-            ...(b.assignedWorkers > 0 ? { workerArrived: true } : {}),
-            constructionSecondsRemaining: 0,
-            constructionSecondsTotal: 0,
-            ...(updatedBeds ? { cropBeds: updatedBeds } : {}),
-            ...(updatedWaterCurrent !== undefined
-              ? { waterCurrent: updatedWaterCurrent, waterTrip: null }
-              : {}),
-            ...(starterPen ? { livestock: starterPen } : {}),
-          },
-        });
-        continue;
-      }
-
-      if (b.assignedWorkers <= 0 || b.workerArrived === false) {
-        if (b.livestock && b.livestock.breedCooldownRemainingSeconds > 0) {
-          commitTile(tileIdx, {
-            ...tile,
-            building: {
-              ...b,
-              livestock: {
-                ...b.livestock,
-                breedCooldownRemainingSeconds: Math.max(
-                  0,
-                  b.livestock.breedCooldownRemainingSeconds - dt,
-                ),
-              },
-            },
-          });
+        const oldLv = mb.level;
+        mb.level = completedLevel;
+        if (mb.type === 'TOWN_HALL') mb.customName = `Town Hall Lv.${completedLevel}`;
+        mb.isUnderConstruction = false;
+        mb.isUpgrading = false;
+        delete (mb as { builderArrived?: boolean }).builderArrived;
+        if (mb.assignedWorkers > 0) mb.workerArrived = true;
+        mb.constructionSecondsRemaining = 0;
+        mb.constructionSecondsTotal = 0;
+        if (mb.type === 'FARM_PLOT') {
+          mb.cropBeds = expandFarmBedsForLevel(mb.cropBeds, completedLevel).map((bed) => ({ ...bed }));
+          mb.waterCurrent = wasUpgrading
+            ? Math.min(
+                farmMaxWaterForLevel(completedLevel),
+                (mb.waterCurrent ?? farmMaxWaterForLevel(oldLv)) +
+                  Math.max(0, farmMaxWaterForLevel(completedLevel) - farmMaxWaterForLevel(oldLv)),
+              )
+            : farmMaxWaterForLevel(completedLevel);
+          mb.waterTrip = null;
+        }
+        const penSpecies = BUILDING_DEFINITIONS[mb.type].blueprint.livestockSpecies;
+        if (!wasUpgrading && completedLevel === 1 && penSpecies) {
+          mb.livestock = createStarterLivestockPen(penSpecies);
         }
         continue;
       }
 
-      // 4B. Rim Continuous Raw Producers (`LOGGING_CAMP`, `STONE_QUARRY`)
+      if (b.assignedWorkers <= 0 || b.workerArrived === false) continue;
+
+      // 3B. Rim Continuous Raw Producers (`LOGGING_CAMP`, `STONE_QUARRY`)
       if (isRawProducerType(b.type)) {
-        const continuouslyHauledInFastSlice =
+        const continuouslyHauled =
           fastOffline &&
           ((b.type === 'LOGGING_CAMP' && hasActiveWoodHaulerWithRoom) ||
             (b.type === 'STONE_QUARRY' && hasActiveStoneHaulerWithRoom));
-        if (!continuouslyHauledInFastSlice && isBuildingStorageFull(b)) continue;
-        const item = BUILDING_DEFINITIONS[b.type].blueprint.producesItem!;
-        const cycle = rimProductionCycleSeconds();
-        const perCycle = rimOutputPerCycleForLevel(b.level);
-        const effectiveSpeed = buildingProductionSpeedMultiplier(b) * hungerMult;
         const maxLocalUnits = buildingMaxLocalUnits(b);
-
-        let elapsed = b.cycleSecondsElapsed + dt * effectiveSpeed;
-        let stored = b.storedItems;
-        let curUnits = computeBagUnitCount(stored);
-        if (fastOffline) {
-          const completedCycles = Math.floor((elapsed + 1e-7) / cycle);
-          if (completedCycles > 0) {
-            elapsed = Math.max(0, elapsed - completedCycles * cycle);
-            const rawProduced = completedCycles * perCycle;
-            const fit = continuouslyHauledInFastSlice
-              ? rawProduced
-              : Math.min(rawProduced, Math.max(0, maxLocalUnits - curUnits));
-            if (fit > 0) {
-              stored = addItemToBagUnclamped(stored, item, fit);
-              earnedItems = addItemToBagUnclamped(earnedItems, item, fit);
-              curUnits += fit;
-            }
-          }
-          if (!continuouslyHauledInFastSlice && curUnits >= maxLocalUnits) {
-            elapsed = 0;
-          }
-        } else {
-          while (elapsed + 1e-7 >= cycle && curUnits < maxLocalUnits) {
-            elapsed = Math.max(0, elapsed - cycle);
-            const fit = Math.min(perCycle, maxLocalUnits - curUnits);
-            if (fit <= 0) break;
-            stored = addItemToBagUnclamped(stored, item, fit);
-            earnedItems = addItemToBagUnclamped(earnedItems, item, fit);
-            curUnits += fit;
-          }
-          if (curUnits >= maxLocalUnits) {
-            elapsed = 0;
+        if (!continuouslyHauled && (buildingUnits[tileIdx] ?? 0) >= maxLocalUnits) continue;
+        const mb = getMutBuilding(tileIdx);
+        const item = BUILDING_DEFINITIONS[mb.type].blueprint.producesItem!;
+        const cycle = rimProductionCycleSeconds();
+        const perCycle = rimOutputPerCycleForLevel(mb.level);
+        const effectiveSpeed = buildingProductionSpeedMultiplier(mb) * hungerMult;
+        let elapsed = mb.cycleSecondsElapsed + dt * effectiveSpeed;
+        const completedCycles = Math.floor((elapsed + 1e-7) / cycle);
+        if (completedCycles > 0) {
+          elapsed = Math.max(0, elapsed - completedCycles * cycle);
+          const rawProduced = completedCycles * perCycle;
+          const fit = continuouslyHauled
+            ? rawProduced
+            : Math.min(rawProduced, Math.max(0, maxLocalUnits - (buildingUnits[tileIdx] ?? 0)));
+          if (fit > 0) {
+            crateAdd(tileIdx, mb, item, fit);
+            earnedAdd(item, fit);
           }
         }
-        commitTile(tileIdx, {
-          ...tile,
-          building: {
-            ...b,
-            storedItems: stored,
-            cycleSecondsElapsed: elapsed,
-            productionProgress: Math.min(1, elapsed / cycle),
-          },
-        });
+        if (!continuouslyHauled && (buildingUnits[tileIdx] ?? 0) >= maxLocalUnits) {
+          elapsed = 0;
+        }
+        mb.cycleSecondsElapsed = elapsed;
+        mb.productionProgress = Math.min(1, elapsed / cycle);
         continue;
       }
 
-      // 4C. Expanding Open-Air Multi-Bed `FARM_PLOT` + Local Water Supply (`waterCurrent` / `waterTrip`)
+      // 3C. Farm Plots (+ Water Trips + 1-Tap Auto-Replant!)
       if (b.type === 'FARM_PLOT') {
-        let curBeds = expandFarmBedsForLevel(b.cropBeds, b.level);
-        let stored = b.storedItems;
-        let storedSeeds: SeedPouch | undefined = b.storedSeeds;
-        const maxLocalUnits = buildingMaxLocalUnits(b);
-        const rpgSlotCap = cachedRpgSlotCap;
-        const thLv = cachedThLevel;
-        const waterMax = farmMaxWaterForLevel(b.level);
-        const threshold = farmWaterRefillThreshold(b.level);
-        let waterCur = Math.min(waterMax, Math.max(0, b.waterCurrent ?? waterMax));
-        let trip: WaterFetchTripState | null = b.waterTrip ?? null;
-        const waterPaused = options.pausedWaterFarmIds?.has(b.id) ?? false;
-        let changed = b.waterCurrent === undefined;
+        const mb = getMutBuilding(tileIdx);
+        const beds = mb.cropBeds as { bedIndex: number; seedId: SeedItemId | null; elapsedSeconds: number; totalSeconds: number; lastSeedId?: SeedItemId | null }[];
+        const maxLocalUnits = buildingMaxLocalUnits(mb);
+        const waterMax = farmMaxWaterForLevel(mb.level);
+        const threshold = farmWaterRefillThreshold(mb.level);
+        let waterCur = Math.min(waterMax, Math.max(0, mb.waterCurrent ?? waterMax));
+        let trip: WaterFetchTripState | null = mb.waterTrip ?? null;
+        const waterPaused = options.pausedWaterFarmIds?.has(mb.id) ?? false;
+        const autoReplant = Boolean(mb.autoReplant);
 
-        const stepCropBeds = (cropDt: number, rate: number): void => {
-          if (rate <= 0) return;
-          curBeds = curBeds.map((bed) => {
-            if (!bed.seedId || bed.totalSeconds <= 0) return bed;
-            const seedDef = SEED_DEFINITIONS[bed.seedId];
-            const curUnits = computeBagUnitCount(stored);
-            const nextElapsed = bed.elapsedSeconds + cropDt * rate;
-            if (nextElapsed + 1e-7 < bed.totalSeconds) {
-              if (cropDt > 0) {
-                changed = true;
-                return { ...bed, elapsedSeconds: nextElapsed };
-              }
-              return bed;
+        const harvestBedIfReady = (bed: (typeof beds)[number]): boolean => {
+          if (!bed.seedId || bed.totalSeconds <= 0) return false;
+          if ((buildingUnits[tileIdx] ?? 0) >= maxLocalUnits) {
+            bed.elapsedSeconds = bed.totalSeconds;
+            return false;
+          }
+          const seedDef = SEED_DEFINITIONS[bed.seedId];
+          const yieldQty = farmPlotYieldPerBedForLevel(mb.level, bed.seedId);
+          crateAdd(tileIdx, mb, seedDef.cropId, yieldQty);
+          earnedAdd(seedDef.cropId, yieldQty);
+          applyHungerEffortSeconds(cropHarvestEffortSeconds(bed.seedId, bed.totalSeconds));
+          harvestSerial += 1;
+          if (rollHybridSeedReturn(state.worldSeed, harvestSerial, bed.seedId)) {
+            if (depotFlags.hasBarn) {
+              crateSeedAdd(mb, bed.seedId, 1);
+            } else {
+              const fit = pouchAdd(bed.seedId, 1);
+              if (fit < 1) crateSeedAdd(mb, bed.seedId, 1);
             }
-            if (curUnits >= maxLocalUnits) {
-              if (bed.elapsedSeconds !== bed.totalSeconds) {
-                changed = true;
-                return { ...bed, elapsedSeconds: bed.totalSeconds };
-              }
-              return bed;
-            }
-
-            const yieldQty = farmPlotYieldPerBedForLevel(b.level, bed.seedId);
-            stored = addItemToBagUnclamped(stored, seedDef.cropId, yieldQty);
-            earnedItems = addItemToBagUnclamped(earnedItems, seedDef.cropId, yieldQty);
-            applyHungerEffortSeconds(cropHarvestEffortSeconds(bed.seedId, bed.totalSeconds));
-
-            harvestSerial += 1;
-            if (rollHybridSeedReturn(cur.worldSeed, harvestSerial, bed.seedId)) {
-              if (hasOperationalStaffedBarn) {
-                storedSeeds = addSeedToPouch(storedSeeds, bed.seedId, 1);
-              } else {
-                const seedRoom = maxAddableToRpgInventory(
-                  nextSeedPouch,
-                  nextInventory,
-                  thLv,
-                  { kind: 'seed', seedId: bed.seedId },
-                  { explicitSlotCap: rpgSlotCap },
-                );
-                if (seedRoom >= 1) {
-                  nextSeedPouch = addSeedToPouch(nextSeedPouch, bed.seedId, 1);
-                } else {
-                  storedSeeds = addSeedToPouch(storedSeeds, bed.seedId, 1);
-                }
-              }
-            }
-
-            changed = true;
-            return {
-              bedIndex: bed.bedIndex,
-              seedId: null,
-              elapsedSeconds: 0,
-              totalSeconds: 0,
-            };
-          });
+          }
+          const prevSeed = bed.seedId;
+          bed.lastSeedId = prevSeed;
+          const wCost = seedWaterCost(prevSeed);
+          if (autoReplant && (workSeedPouch[prevSeed] ?? 0) >= 1 && waterCur >= wCost) {
+            pouchSub(prevSeed, 1);
+            waterCur -= wCost;
+            bed.seedId = prevSeed;
+            bed.elapsedSeconds = 0;
+            bed.totalSeconds = seedDef.growSeconds;
+          } else {
+            bed.seedId = null;
+            bed.elapsedSeconds = 0;
+            bed.totalSeconds = 0;
+          }
+          return true;
         };
 
-        if (b.assignedWorkers === 1) {
-          if (trip && trip.workerSlotIndex !== 0) {
-            trip = { ...trip, workerSlotIndex: 0 };
-            changed = true;
+        if (fastOffline) {
+          // O(1) closed-form multi-cycle farm advancement with optional Auto-Replant & auto well refill
+          if (trip && well) {
+            waterCur = Math.min(waterMax, waterCur + trip.waterAmount);
+            trip = null;
           }
-          let remDt = dt;
-          for (let iter = 0; iter < 16; iter += 1) {
-            if (trip !== null) {
-              if (waterPaused || remDt <= 1e-7) break;
-              if (!well) {
-                trip = null;
-                changed = true;
+          const baseRate = buildingProductionSpeedMultiplier(mb) * hungerMult;
+          if (baseRate > 0) {
+            for (let i = 0; i < beds.length; i += 1) {
+              const bed = beds[i]!;
+              if (!bed.seedId || bed.totalSeconds <= 0) continue;
+              const bedRem = dt * baseRate;
+              const needFirst = Math.max(0, bed.totalSeconds - bed.elapsedSeconds);
+              if (bedRem + 1e-7 < needFirst) {
+                bed.elapsedSeconds += bedRem;
                 continue;
               }
-              const needed = Math.max(0, trip.legTotalSeconds - trip.legElapsedSeconds);
-              if (remDt + 1e-7 < needed) {
-                trip = { ...trip, legElapsedSeconds: trip.legElapsedSeconds + remDt };
-                changed = true;
-                remDt = 0;
-                break;
-              }
-              remDt = Math.max(0, remDt - needed);
-              changed = true;
-              if (trip.phase === 'TO_WELL') {
-                const returnDur = getCachedWaterLegDuration(cur, b, well, true);
-                trip = {
-                  phase: 'TO_FARM',
-                  workerSlotIndex: 0,
-                  wellBuildingId: well.id,
-                  waterAmount: trip.waterAmount,
-                  legElapsedSeconds: 0,
-                  legTotalSeconds: returnDur,
-                };
-              } else {
-                waterCur = Math.min(waterMax, waterCur + trip.waterAmount);
-                trip = null;
-              }
-              continue;
-            }
-
-            const hasHarvestableRipeBed =
-              computeBagUnitCount(stored) < maxLocalUnits &&
-              curBeds.some(
-                (bed) =>
-                  bed.seedId !== null &&
-                  bed.totalSeconds > 0 &&
-                  bed.elapsedSeconds + 1e-7 >= bed.totalSeconds,
-              );
-            if (hasHarvestableRipeBed) {
-              stepCropBeds(0, hungerMult);
-            }
-
-            const hasGrowingBeds = curBeds.some(
-              (bed) =>
-                bed.seedId !== null &&
-                bed.totalSeconds > 0 &&
-                bed.elapsedSeconds + 1e-7 < bed.totalSeconds,
-            );
-
-            if (hasGrowingBeds) {
-              if (remDt <= 1e-7) break;
-              const rate = hungerMult;
-              let minBedRealSec = remDt;
-              for (const bed of curBeds) {
-                if (
-                  !bed.seedId ||
-                  bed.totalSeconds <= 0 ||
-                  bed.elapsedSeconds + 1e-7 >= bed.totalSeconds
-                ) {
-                  continue;
+              bed.elapsedSeconds = bed.totalSeconds;
+              if (!harvestBedIfReady(bed)) continue;
+              if (autoReplant && bed.seedId && bed.totalSeconds > 0) {
+                const remAfterFirst = Math.max(0, bedRem - needFirst);
+                const fullExtra = Math.floor((remAfterFirst + 1e-7) / bed.totalSeconds);
+                if (fullExtra > 0) {
+                  const seedDef = SEED_DEFINITIONS[bed.seedId];
+                  const yieldQty = farmPlotYieldPerBedForLevel(mb.level, bed.seedId);
+                  const crateFree = Math.max(0, maxLocalUnits - (buildingUnits[tileIdx] ?? 0));
+                  const maxByCrate = Math.floor(crateFree / Math.max(1, yieldQty));
+                  const maxBySeeds = workSeedPouch[bed.seedId] ?? 0;
+                  const batchCycles = Math.min(fullExtra, maxByCrate, maxBySeeds);
+                  if (batchCycles > 0) {
+                    const totYield = batchCycles * yieldQty;
+                    crateAdd(tileIdx, mb, seedDef.cropId, totYield);
+                    earnedAdd(seedDef.cropId, totYield);
+                    applyHungerEffortSeconds(
+                      cropHarvestEffortSeconds(bed.seedId, bed.totalSeconds) * batchCycles,
+                    );
+                    pouchSub(bed.seedId, batchCycles);
+                    harvestSerial += batchCycles;
+                    // Deterministic expected hybrid seed recovery in O(1) for bulk catch-up
+                    const estReturn = Math.floor(batchCycles * seedDef.seedReturnChance);
+                    if (estReturn > 0) {
+                      if (depotFlags.hasBarn) crateSeedAdd(mb, bed.seedId, estReturn);
+                      else {
+                        const fit = pouchAdd(bed.seedId, estReturn);
+                        if (fit < estReturn) crateSeedAdd(mb, bed.seedId, estReturn - fit);
+                      }
+                    }
+                    const leftover = Math.max(0, remAfterFirst - batchCycles * bed.totalSeconds);
+                    if (batchCycles < fullExtra || (buildingUnits[tileIdx] ?? 0) >= maxLocalUnits) {
+                      bed.elapsedSeconds = Math.min(bed.totalSeconds, leftover);
+                    } else {
+                      bed.elapsedSeconds = Math.min(bed.totalSeconds, leftover);
+                    }
+                  } else {
+                    bed.elapsedSeconds = Math.min(bed.totalSeconds, remAfterFirst);
+                  }
+                } else {
+                  bed.elapsedSeconds = Math.min(bed.totalSeconds, remAfterFirst);
                 }
-                const bedNeeded = (bed.totalSeconds - bed.elapsedSeconds) / rate;
-                if (bedNeeded < minBedRealSec) {
-                  minBedRealSec = bedNeeded;
-                }
+                if (well && waterCur <= threshold) waterCur = waterMax;
               }
-              const stepSec = Math.max(0, Math.min(remDt, minBedRealSec));
-              stepCropBeds(stepSec, rate);
-              remDt = Math.max(0, remDt - stepSec);
-              if (stepSec <= 1e-9) break;
-              continue;
             }
-
-            if (
-              !waterPaused &&
-              waterCur <= threshold &&
-              waterCur < waterMax &&
-              well !== null
-            ) {
-              const outDur = getCachedWaterLegDuration(cur, b, well, false);
-              trip = {
-                phase: 'TO_WELL',
-                workerSlotIndex: 0,
-                wellBuildingId: well.id,
-                waterAmount: FARM_WATER_BUCKET_AMOUNT,
-                legElapsedSeconds: 0,
-                legTotalSeconds: outDur,
-              };
-              changed = true;
-              if (remDt <= 1e-7) break;
-              continue;
-            }
-
-            break;
+          }
+          if (waterCur <= threshold && well && !waterPaused) {
+            waterCur = Math.min(waterMax, waterCur + FARM_WATER_BUCKET_AMOUNT);
           }
         } else {
-          if (trip && trip.workerSlotIndex !== 1) {
-            trip = { ...trip, workerSlotIndex: 1 };
-            changed = true;
-          }
-          let remDt = dt;
-          for (let iter = 0; iter < 16; iter += 1) {
-            if (
-              trip === null &&
-              !waterPaused &&
-              waterCur <= threshold &&
-              waterCur < waterMax &&
-              well !== null
-            ) {
-              const outDur = getCachedWaterLegDuration(cur, b, well, false);
-              trip = {
-                phase: 'TO_WELL',
-                workerSlotIndex: 1,
-                wellBuildingId: well.id,
-                waterAmount: FARM_WATER_BUCKET_AMOUNT,
-                legElapsedSeconds: 0,
-                legTotalSeconds: outDur,
-              };
-              changed = true;
-            }
-
-            if (remDt <= 1e-7) {
-              const hasHarvestableRipeBed =
-                computeBagUnitCount(stored) < maxLocalUnits &&
-                curBeds.some(
-                  (bed) =>
-                    bed.seedId !== null &&
-                    bed.totalSeconds > 0 &&
-                    bed.elapsedSeconds + 1e-7 >= bed.totalSeconds,
-                );
-              if (hasHarvestableRipeBed) {
-                const baseRate = trip !== null ? 1.0 : buildingProductionSpeedMultiplier(b);
-                stepCropBeds(0, baseRate * hungerMult);
+          // Interactive accurate water-trip + growth stepping (zero A* when `fastTravel`)
+          const stepBeds = (cropDt: number, rate: number): void => {
+            if (rate <= 0) return;
+            for (let i = 0; i < beds.length; i += 1) {
+              const bed = beds[i]!;
+              if (!bed.seedId || bed.totalSeconds <= 0) continue;
+              const nextEl = bed.elapsedSeconds + cropDt * rate;
+              if (nextEl + 1e-7 < bed.totalSeconds) {
+                bed.elapsedSeconds = nextEl;
+              } else {
+                harvestBedIfReady(bed);
               }
-              break;
             }
+          };
 
-            if (trip !== null && !well) {
-              trip = null;
-              changed = true;
+          let remDt = dt;
+          if (mb.assignedWorkers === 1) {
+            if (trip && trip.workerSlotIndex !== 0) {
+              trip = { ...trip, workerSlotIndex: 0 };
             }
-
-            const tripNeeded =
-              trip !== null && !waterPaused
-                ? Math.max(0, trip.legTotalSeconds - trip.legElapsedSeconds)
-                : Number.POSITIVE_INFINITY;
-            const stepSec = Math.min(remDt, tripNeeded);
-            const baseCropRate = trip !== null ? 1.0 : buildingProductionSpeedMultiplier(b);
-            const cropRate = baseCropRate * hungerMult;
-
-            stepCropBeds(stepSec, cropRate);
-
-            if (trip !== null && !waterPaused && well !== null) {
-              changed = true;
-              if (stepSec + 1e-7 >= tripNeeded) {
+            for (let iter = 0; iter < 8; iter += 1) {
+              if (trip !== null) {
+                if (waterPaused || remDt <= 1e-7) break;
+                if (!well) {
+                  trip = null;
+                  continue;
+                }
+                const needed = Math.max(0, trip.legTotalSeconds - trip.legElapsedSeconds);
+                if (remDt + 1e-7 < needed) {
+                  trip = { ...trip, legElapsedSeconds: trip.legElapsedSeconds + remDt };
+                  remDt = 0;
+                  break;
+                }
+                remDt = Math.max(0, remDt - needed);
                 if (trip.phase === 'TO_WELL') {
-                  const returnDur = getCachedWaterLegDuration(cur, b, well, true);
                   trip = {
                     phase: 'TO_FARM',
-                    workerSlotIndex: 1,
+                    workerSlotIndex: 0,
                     wellBuildingId: well.id,
                     waterAmount: trip.waterAmount,
                     legElapsedSeconds: 0,
-                    legTotalSeconds: returnDur,
+                    legTotalSeconds: getLegDurationWater(mb, well, true),
                   };
                 } else {
                   waterCur = Math.min(waterMax, waterCur + trip.waterAmount);
                   trip = null;
                 }
-              } else {
-                trip = { ...trip, legElapsedSeconds: trip.legElapsedSeconds + stepSec };
-              }
-            }
-
-            remDt = Math.max(0, remDt - stepSec);
-            if (stepSec <= 1e-9 && tripNeeded === Number.POSITIVE_INFINITY) break;
-          }
-        }
-
-        if (!changed) continue;
-        const cleanStoredSeeds =
-          storedSeeds && Object.keys(storedSeeds).length > 0 ? storedSeeds : undefined;
-        commitTile(tileIdx, {
-          ...tile,
-          building: {
-            ...b,
-            cropBeds: curBeds,
-            storedItems: stored,
-            storedSeeds: cleanStoredSeeds,
-            waterCurrent: waterCur,
-            waterTrip: trip,
-          },
-        });
-        continue;
-      }
-
-      // 4D. 4-Species Livestock Pens (`CHICKEN_COOP`, `SHEEP_PASTURE`, `COW_PASTURE`, `PIG_PEN`)
-      if (isLivestockBuildingType(b.type)) {
-        const species = BUILDING_DEFINITIONS[b.type].blueprint.livestockSpecies!;
-        const pen = b.livestock ?? createInitialLivestockPen(species);
-        const spec = LIVESTOCK_SPECS[species];
-        const breedCd = Math.max(0, pen.breedCooldownRemainingSeconds - dt);
-
-        if (pen.animals.length === 0) {
-          if (breedCd !== pen.breedCooldownRemainingSeconds) {
-            commitTile(tileIdx, {
-              ...tile,
-              building: {
-                ...b,
-                livestock: { ...pen, breedCooldownRemainingSeconds: breedCd },
-              },
-            });
-          }
-          continue;
-        }
-
-        // Fast skip when trough is empty and no animal is growing or ready to harvest
-        if (pen.troughFeed < spec.feedPerCycle) {
-          let needsWork = false;
-          for (let ai = 0; ai < pen.animals.length; ai += 1) {
-            const st = pen.animals[ai]!.stage;
-            if (st === 'BABY' || st === 'READY_FOR_HARVEST') {
-              needsWork = true;
-              break;
-            }
-          }
-          if (!needsWork) {
-            if (breedCd !== pen.breedCooldownRemainingSeconds) {
-              commitTile(tileIdx, {
-                ...tile,
-                building: {
-                  ...b,
-                  livestock: { ...pen, breedCooldownRemainingSeconds: breedCd },
-                },
-              });
-            }
-            continue;
-          }
-        }
-
-        let troughFeed = pen.troughFeed;
-        let stored = b.storedItems;
-        const maxLocalUnits = buildingMaxLocalUnits(b);
-        const ongoingUnits =
-          spec.ongoingYieldItem && spec.ongoingYieldQty > 0 ? spec.ongoingYieldQty : 0;
-        const meatUnits =
-          spec.meatYieldItem && spec.meatYieldQty > 0 ? spec.meatYieldQty : 0;
-        let matureCount = countBreedingAdults(pen);
-
-        interface WorkingAnimal {
-          id: string;
-          species: LivestockAnimal['species'];
-          stage: LivestockAnimal['stage'];
-          cycleElapsedSeconds: number;
-          lifespanCyclesRemaining: number | null;
-          removed: boolean;
-        }
-
-        const working: WorkingAnimal[] = pen.animals.map((a) => ({
-          id: a.id,
-          species: a.species,
-          stage: a.stage,
-          cycleElapsedSeconds: a.cycleElapsedSeconds,
-          lifespanCyclesRemaining: a.lifespanCyclesRemaining,
-          removed: false,
-        }));
-
-        for (const animal of working) {
-          if (animal.stage === 'READY_FOR_HARVEST') {
-            if (
-              spec.meatYieldItem &&
-              spec.meatYieldQty > 0 &&
-              matureCount > LIVESTOCK_BREEDING_GUARD_MIN_ADULTS &&
-              computeBagUnitCount(stored) + meatUnits <= maxLocalUnits
-            ) {
-              stored = addItemToBagUnclamped(
-                stored,
-                spec.meatYieldItem,
-                spec.meatYieldQty,
-              );
-              earnedItems = addItemToBagUnclamped(
-                earnedItems,
-                spec.meatYieldItem,
-                spec.meatYieldQty,
-              );
-              applyHungerEffortSeconds(LIVESTOCK_YIELD_HUNGER_EFFORT_SECONDS);
-              matureCount -= 1;
-              animal.removed = true;
-            }
-          } else if (animal.stage === 'BABY') {
-            const elapsed = animal.cycleElapsedSeconds + dt * hungerMult;
-            if (elapsed + 1e-7 >= spec.babyGrowSeconds) {
-              matureCount += 1;
-              animal.stage = 'ADULT';
-              animal.cycleElapsedSeconds = 0;
-              animal.lifespanCyclesRemaining = spec.lifespanCycles;
-            } else {
-              animal.cycleElapsedSeconds = elapsed;
-            }
-          }
-        }
-
-        let penRemDt = dt * hungerMult;
-        const newlyMaturedIds = new Set<string>();
-        for (let ai = 0; ai < pen.animals.length; ai += 1) {
-          if (pen.animals[ai]!.stage === 'BABY' && working[ai]!.stage === 'ADULT') {
-            newlyMaturedIds.add(pen.animals[ai]!.id);
-          }
-        }
-
-        for (let guard = 0; guard < 128 && penRemDt > 1e-7; guard += 1) {
-          if (troughFeed < spec.feedPerCycle) break;
-
-          const activeAdults = working.filter(
-            (a) => !a.removed && a.stage === 'ADULT' && !newlyMaturedIds.has(a.id),
-          );
-          if (activeAdults.length === 0) break;
-
-          const crateBlocksOngoing =
-            ongoingUnits > 0 && computeBagUnitCount(stored) + ongoingUnits > maxLocalUnits;
-
-          let minStep = penRemDt;
-          let anyCanComplete = false;
-          for (const a of activeAdults) {
-            if (crateBlocksOngoing && a.cycleElapsedSeconds >= spec.cycleSeconds - 1e-7) {
-              continue;
-            }
-            const rem = Math.max(0, spec.cycleSeconds - a.cycleElapsedSeconds);
-            if (rem <= minStep + 1e-7) {
-              minStep = Math.min(minStep, rem);
-              anyCanComplete = true;
-            }
-          }
-
-          const advance = Math.max(0, Math.min(penRemDt, minStep));
-          if (advance > 0) {
-            for (const a of activeAdults) {
-              if (crateBlocksOngoing && a.cycleElapsedSeconds >= spec.cycleSeconds - 1e-7) {
-                a.cycleElapsedSeconds = spec.cycleSeconds;
                 continue;
               }
-              a.cycleElapsedSeconds += advance;
-            }
-            penRemDt = Math.max(0, penRemDt - advance);
-          }
-
-          if (!anyCanComplete) break;
-
-          let firedAny = false;
-          for (const a of activeAdults) {
-            if (a.removed || a.stage !== 'ADULT') continue;
-            if (a.cycleElapsedSeconds + 1e-7 < spec.cycleSeconds) continue;
-            if (troughFeed < spec.feedPerCycle) break;
-
-            if (ongoingUnits > 0 && computeBagUnitCount(stored) + ongoingUnits > maxLocalUnits) {
-              a.cycleElapsedSeconds = spec.cycleSeconds;
-              continue;
-            }
-
-            firedAny = true;
-            a.cycleElapsedSeconds = Math.max(0, a.cycleElapsedSeconds - spec.cycleSeconds);
-            troughFeed -= spec.feedPerCycle;
-
-            if (spec.ongoingYieldItem && spec.ongoingYieldQty > 0) {
-              stored = addItemToBagUnclamped(
-                stored,
-                spec.ongoingYieldItem,
-                spec.ongoingYieldQty,
-              );
-              earnedItems = addItemToBagUnclamped(
-                earnedItems,
-                spec.ongoingYieldItem,
-                spec.ongoingYieldQty,
-              );
-              applyHungerEffortSeconds(LIVESTOCK_YIELD_HUNGER_EFFORT_SECONDS);
-            }
-
-            if (a.lifespanCyclesRemaining !== null) {
-              a.lifespanCyclesRemaining -= 1;
-              if (a.lifespanCyclesRemaining <= 0) {
-                if (
-                  spec.meatYieldItem &&
-                  spec.meatYieldQty > 0 &&
-                  matureCount > LIVESTOCK_BREEDING_GUARD_MIN_ADULTS &&
-                  computeBagUnitCount(stored) + meatUnits <= maxLocalUnits
-                ) {
-                  stored = addItemToBagUnclamped(
-                    stored,
-                    spec.meatYieldItem,
-                    spec.meatYieldQty,
-                  );
-                  earnedItems = addItemToBagUnclamped(
-                    earnedItems,
-                    spec.meatYieldItem,
-                    spec.meatYieldQty,
-                  );
-                  applyHungerEffortSeconds(LIVESTOCK_YIELD_HUNGER_EFFORT_SECONDS);
-                  matureCount -= 1;
-                  a.removed = true;
-                } else {
-                  a.stage = 'READY_FOR_HARVEST';
-                  a.lifespanCyclesRemaining = 0;
-                  a.cycleElapsedSeconds = 0;
+              let hasGrowing = false;
+              let minBedSec = remDt;
+              for (let i = 0; i < beds.length; i += 1) {
+                const bed = beds[i]!;
+                if (!bed.seedId || bed.totalSeconds <= 0) continue;
+                if (bed.elapsedSeconds + 1e-7 >= bed.totalSeconds) {
+                  harvestBedIfReady(bed);
+                  continue;
                 }
+                hasGrowing = true;
+                const bn = (bed.totalSeconds - bed.elapsedSeconds) / hungerMult;
+                if (bn < minBedSec) minBedSec = bn;
+              }
+              if (hasGrowing) {
+                if (remDt <= 1e-7) break;
+                const step = Math.max(0, Math.min(remDt, minBedSec));
+                stepBeds(step, hungerMult);
+                remDt = Math.max(0, remDt - step);
+                if (step <= 1e-9) break;
+                continue;
+              }
+              if (!waterPaused && waterCur <= threshold && waterCur < waterMax && well) {
+                trip = {
+                  phase: 'TO_WELL',
+                  workerSlotIndex: 0,
+                  wellBuildingId: well.id,
+                  waterAmount: FARM_WATER_BUCKET_AMOUNT,
+                  legElapsedSeconds: 0,
+                  legTotalSeconds: getLegDurationWater(mb, well, false),
+                };
+                if (remDt <= 1e-7) break;
+                continue;
+              }
+              break;
+            }
+          } else {
+            if (trip && trip.workerSlotIndex !== 1) {
+              trip = { ...trip, workerSlotIndex: 1 };
+            }
+            for (let iter = 0; iter < 8; iter += 1) {
+              if (!trip && !waterPaused && waterCur <= threshold && waterCur < waterMax && well) {
+                trip = {
+                  phase: 'TO_WELL',
+                  workerSlotIndex: 1,
+                  wellBuildingId: well.id,
+                  waterAmount: FARM_WATER_BUCKET_AMOUNT,
+                  legElapsedSeconds: 0,
+                  legTotalSeconds: getLegDurationWater(mb, well, false),
+                };
+              }
+              const tripNeeded =
+                trip && !waterPaused
+                  ? Math.max(0, trip.legTotalSeconds - trip.legElapsedSeconds)
+                  : Number.POSITIVE_INFINITY;
+              const step = Math.min(remDt, tripNeeded);
+              const rate = (trip ? 1.0 : buildingProductionSpeedMultiplier(mb)) * hungerMult;
+              stepBeds(step, rate);
+              if (trip && !waterPaused && well) {
+                if (step + 1e-7 >= tripNeeded) {
+                  if (trip.phase === 'TO_WELL') {
+                    trip = {
+                      phase: 'TO_FARM',
+                      workerSlotIndex: 1,
+                      wellBuildingId: well.id,
+                      waterAmount: trip.waterAmount,
+                      legElapsedSeconds: 0,
+                      legTotalSeconds: getLegDurationWater(mb, well, true),
+                    };
+                  } else {
+                    waterCur = Math.min(waterMax, waterCur + trip.waterAmount);
+                    trip = null;
+                  }
+                } else {
+                  trip = { ...trip, legElapsedSeconds: trip.legElapsedSeconds + step };
+                }
+              }
+              remDt = Math.max(0, remDt - step);
+              if (remDt <= 1e-7) break;
+              if (step <= 1e-9 && tripNeeded === Number.POSITIVE_INFINITY) break;
+            }
+          }
+        }
+        mb.waterCurrent = waterCur;
+        mb.waterTrip = trip;
+        continue;
+      }
+
+      // 3D. Breeding-Free, Zero-Trough Livestock Pens (O(1) single pen-level timer + dual outputs!)
+      if (isLivestockBuildingType(b.type)) {
+        const mb = getMutBuilding(tileIdx);
+        const species = BUILDING_DEFINITIONS[mb.type].blueprint.livestockSpecies!;
+        const spec = LIVESTOCK_SPECS[species];
+        if (!mb.livestock) mb.livestock = createInitialLivestockPen(species);
+        const pen = mb.livestock as MutLivestockPen;
+        const maxLocalUnits = buildingMaxLocalUnits(mb);
+        const primaryQty = primaryYieldPerCycleForLevel(species, mb.level);
+        const secEvery = spec.secondaryEveryCycles;
+        const secItem = spec.secondaryYieldItem;
+        const secQty = secItem && secEvery > 0 ? secondaryYieldPerTriggerForLevel(species, mb.level) : 0;
+
+        let elapsed = pen.cycleSecondsElapsed + dt * hungerMult;
+        let cycleCounter = pen.yieldCycleCounter;
+        const potentialCycles = Math.floor((elapsed + 1e-7) / spec.cycleSeconds);
+
+        if (potentialCycles > 0) {
+          let cyclesLeft = potentialCycles;
+          let completed = 0;
+
+          // Batch full `secondaryEveryCycles` blocks in O(1) when crate has plenty of headroom
+          const freeUnitsStart = maxLocalUnits - (buildingUnits[tileIdx] ?? 0);
+          if (freeUnitsStart >= primaryQty) {
+            if (secItem && secEvery > 0 && secQty > 0) {
+              const blockCycles = secEvery;
+              const blockUnits = blockCycles * primaryQty + secQty;
+              const align = cycleCounter % blockCycles;
+              if (align === 0 && cyclesLeft >= blockCycles && freeUnitsStart >= blockUnits) {
+                const fullBlocks = Math.min(
+                  Math.floor(cyclesLeft / blockCycles),
+                  Math.floor(freeUnitsStart / blockUnits),
+                );
+                if (fullBlocks > 0) {
+                  const pTot = fullBlocks * blockCycles * primaryQty;
+                  const sTot = fullBlocks * secQty;
+                  crateAdd(tileIdx, mb, spec.primaryYieldItem, pTot);
+                  earnedAdd(spec.primaryYieldItem, pTot);
+                  crateAdd(tileIdx, mb, secItem, sTot);
+                  earnedAdd(secItem, sTot);
+                  cycleCounter += fullBlocks * blockCycles;
+                  cyclesLeft -= fullBlocks * blockCycles;
+                  completed += fullBlocks * blockCycles;
+                }
+              }
+              // Step remaining tail cycles (<= blockCycles or near crate cap)
+              while (cyclesLeft > 0) {
+                const nextCount = cycleCounter + 1;
+                const firesSec = nextCount % secEvery === 0;
+                const needUnits = primaryQty + (firesSec ? secQty : 0);
+                if ((buildingUnits[tileIdx] ?? 0) + needUnits > maxLocalUnits) {
+                  if ((buildingUnits[tileIdx] ?? 0) + primaryQty > maxLocalUnits) break;
+                  // Crate can hold primary but not combined secondary yet — wait cleanly at full progress
+                  break;
+                }
+                crateAdd(tileIdx, mb, spec.primaryYieldItem, primaryQty);
+                earnedAdd(spec.primaryYieldItem, primaryQty);
+                if (firesSec) {
+                  crateAdd(tileIdx, mb, secItem, secQty);
+                  earnedAdd(secItem, secQty);
+                }
+                cycleCounter = nextCount;
+                cyclesLeft -= 1;
+                completed += 1;
+              }
+            } else {
+              const fitCycles = Math.min(cyclesLeft, Math.floor(freeUnitsStart / primaryQty));
+              if (fitCycles > 0) {
+                const pTot = fitCycles * primaryQty;
+                crateAdd(tileIdx, mb, spec.primaryYieldItem, pTot);
+                earnedAdd(spec.primaryYieldItem, pTot);
+                cycleCounter += fitCycles;
+                cyclesLeft -= fitCycles;
+                completed += fitCycles;
               }
             }
           }
 
-          if (!firedAny) break;
+          if (completed > 0) {
+            applyHungerEffortSeconds(completed * LIVESTOCK_YIELD_HUNGER_EFFORT_SECONDS);
+            elapsed = Math.max(0, elapsed - completed * spec.cycleSeconds);
+          }
+          if (cyclesLeft > 0) {
+            // Crate full — hold cleanly at 100% ready
+            elapsed = spec.cycleSeconds;
+          }
         }
-
-        const nextAnimals: LivestockAnimal[] = [];
-        for (let ai = 0; ai < working.length; ai += 1) {
-          const a = working[ai]!;
-          if (a.removed) continue;
-          nextAnimals.push({
-            id: a.id,
-            species: a.species,
-            stage: a.stage,
-            cycleElapsedSeconds: a.cycleElapsedSeconds,
-            lifespanCyclesRemaining: a.lifespanCyclesRemaining,
-          });
-        }
-
-        commitTile(tileIdx, {
-          ...tile,
-          building: {
-            ...b,
-            storedItems: stored,
-            livestock: {
-              ...pen,
-              troughFeed,
-              animals: nextAnimals,
-              breedCooldownRemainingSeconds: breedCd,
-            },
-          },
-        });
+        pen.cycleSecondsElapsed = elapsed;
+        pen.yieldCycleCounter = cycleCounter;
+        mb.productionProgress = Math.min(1, elapsed / spec.cycleSeconds);
         continue;
       }
 
-      // 4E. 7 Unified Recipe-Queue Workshops (all recipes stay active down to 50% pace when Starving)
+      // 3E. 7 Unified Recipe-Queue Workshops (+ Standing Orders with O(1) fastOffline batching!)
       if (isWorkshopBuildingType(b.type)) {
-        const queue = b.craftQueue ?? [];
-        if (queue.length === 0) continue;
+        const mb = getMutBuilding(tileIdx);
+        const queue = (mb.craftQueue ?? []) as {
+          id?: string;
+          recipeId: WorkshopRecipeId;
+          batchCount: number;
+          outputItem: StorableItemId;
+          outputQty: number;
+          paidInputs: ItemBag;
+          elapsedSeconds: number;
+          totalSeconds: number;
+        }[];
+        const standing = mb.standingRecipeId ?? null;
+        if (queue.length === 0 && !standing) continue;
 
-        const maxLocalUnits = buildingMaxLocalUnits(b);
-        let stored = b.storedItems;
+        const maxLocalUnits = buildingMaxLocalUnits(mb);
         let remDt = dt;
-        const mutQueue: CraftQueueSlot[] = [...queue];
 
-        while (remDt > 1e-7 && mutQueue.length > 0) {
-          const head = mutQueue[0]!;
-          if (computeBagUnitCount(stored) >= maxLocalUnits) {
+        while (remDt > 1e-7) {
+          if ((buildingUnits[tileIdx] ?? 0) >= maxLocalUnits) break;
+
+          // First drain any manual/in-progress queue slots
+          if (queue.length > 0) {
+            const head = queue[0]!;
+            const neededRealSec = Math.max(0, (head.totalSeconds - head.elapsedSeconds) / hungerMult);
+            if (remDt + 1e-7 >= neededRealSec) {
+              remDt = Math.max(0, remDt - neededRealSec);
+              queue.shift();
+              crateAdd(tileIdx, mb, head.outputItem, head.outputQty);
+              earnedAdd(head.outputItem, head.outputQty);
+              applyHungerEffortSeconds(workshopCraftEffortSeconds(mb.type, head.totalSeconds));
+              continue;
+            }
+            head.elapsedSeconds += remDt * hungerMult;
+            remDt = 0;
             break;
           }
-          const rate = hungerMult;
-          const neededRealSec = Math.max(0, (head.totalSeconds - head.elapsedSeconds) / rate);
+
+          // Queue empty -> evaluate Standing Order (auto-maintain)
+          if (!standing) break;
+          const batchUnits = computeStandingOrderMaxBatch(
+            workInv,
+            mb.storedItems,
+            buildingUnits[tileIdx] ?? 0,
+            maxLocalUnits,
+            mb,
+            standing,
+            cachedThLevel,
+            cachedMaterialCaps,
+            cachedRpgSlotCap,
+            usedRpgSlots,
+          );
+          if (batchUnits < 1) break;
+
+          const baseRecipe = WORKSHOP_RECIPES[standing];
+          const scaled = getScaledWorkshopRecipe(standing, mb.level);
+          const maxBatch = Math.max(1, scaled.batchMultiplier);
+          const batchDur =
+            batchUnits === maxBatch
+              ? scaled.craftSeconds
+              : Math.max(1, Math.round((scaled.craftSeconds * batchUnits) / maxBatch));
+          const neededRealSec = batchDur / hungerMult;
+
+          // O(1) multi-batch fast-forward when `fastOffline` and multiple identical batches fit
+          if (fastOffline && batchUnits === maxBatch && remDt >= neededRealSec) {
+            let maxCount = Math.floor((remDt + 1e-7) / neededRealSec);
+            maxCount = Math.min(
+              maxCount,
+              Math.floor((maxLocalUnits - (buildingUnits[tileIdx] ?? 0)) / scaled.outputQty),
+            );
+            for (const k in baseRecipe.inputs) {
+              if (!Object.hasOwn(baseRecipe.inputs, k) || !isValidStorableItemId(k)) continue;
+              const perBatch = Math.round((baseRecipe.inputs[k] ?? 0) * maxBatch);
+              if (perBatch > 0) {
+                maxCount = Math.min(maxCount, Math.floor(getItemCount(workInv, k) / perBatch));
+              }
+            }
+            if (isCoreMaterialId(scaled.outputItem)) {
+              const curOut =
+                getItemCount(workInv, scaled.outputItem) +
+                getItemCount(mb.storedItems, scaled.outputItem);
+              const matRoom = Math.max(0, Math.floor(cachedMaterialCaps[scaled.outputItem] ?? 0) - curOut);
+              maxCount = Math.min(maxCount, Math.floor(matRoom / scaled.outputQty));
+            } else {
+              const stackSize = rpgInventoryStackSizeFor({ kind: 'item', itemId: scaled.outputItem });
+              const curOut =
+                getItemCount(workInv, scaled.outputItem) +
+                getItemCount(mb.storedItems, scaled.outputItem);
+              maxCount = Math.min(maxCount, Math.floor(Math.max(0, stackSize - curOut) / scaled.outputQty));
+            }
+            if (maxCount >= 1) {
+              for (const k in baseRecipe.inputs) {
+                if (!Object.hasOwn(baseRecipe.inputs, k) || !isValidStorableItemId(k)) continue;
+                const perBatch = Math.round((baseRecipe.inputs[k] ?? 0) * maxBatch);
+                if (perBatch > 0) invSub(k, perBatch * maxCount);
+              }
+              const totOut = scaled.outputQty * maxCount;
+              crateAdd(tileIdx, mb, scaled.outputItem, totOut);
+              earnedAdd(scaled.outputItem, totOut);
+              applyHungerEffortSeconds(workshopCraftEffortSeconds(mb.type, scaled.craftSeconds) * maxCount);
+              remDt = Math.max(0, remDt - maxCount * neededRealSec);
+              continue;
+            }
+          }
+
+          // Deduct inputs & start 1 standing-order slot in `queue`
+          const paidInputs: MutableItemBag = {};
+          for (const k in baseRecipe.inputs) {
+            if (!Object.hasOwn(baseRecipe.inputs, k) || !isValidStorableItemId(k)) continue;
+            const need = Math.round((baseRecipe.inputs[k] ?? 0) * batchUnits);
+            if (need > 0) {
+              invSub(k, need);
+              paidInputs[k] = need;
+            }
+          }
+          const outQty = Math.round(baseRecipe.baseOutputQty * batchUnits);
           if (remDt + 1e-7 >= neededRealSec) {
             remDt = Math.max(0, remDt - neededRealSec);
-            mutQueue.shift();
-            stored = addItemToBagUnclamped(stored, head.outputItem, head.outputQty);
-            earnedItems = addItemToBagUnclamped(
-              earnedItems,
-              head.outputItem,
-              head.outputQty,
-            );
-            applyHungerEffortSeconds(workshopCraftEffortSeconds(b.type, head.totalSeconds));
+            crateAdd(tileIdx, mb, baseRecipe.outputItem, outQty);
+            earnedAdd(baseRecipe.outputItem, outQty);
+            applyHungerEffortSeconds(workshopCraftEffortSeconds(mb.type, batchDur));
           } else {
-            mutQueue[0] = { ...head, elapsedSeconds: head.elapsedSeconds + remDt * rate };
+            queue.push({
+              id: `slot_${mb.id}_${nextCraftSlotSerial}`,
+              recipeId: standing,
+              batchCount: batchUnits,
+              outputItem: baseRecipe.outputItem,
+              outputQty: outQty,
+              paidInputs,
+              elapsedSeconds: remDt * hungerMult,
+              totalSeconds: batchDur,
+            });
+            nextCraftSlotSerial += 1;
             remDt = 0;
+            break;
           }
         }
 
-        const prog =
-          mutQueue.length > 0 && mutQueue[0]!.totalSeconds > 0
-            ? Math.min(1, mutQueue[0]!.elapsedSeconds / mutQueue[0]!.totalSeconds)
+        mb.craftQueue = queue;
+        mb.productionProgress =
+          queue.length > 0 && queue[0]!.totalSeconds > 0
+            ? Math.min(1, queue[0]!.elapsedSeconds / queue[0]!.totalSeconds)
             : 0;
-
-        commitTile(tileIdx, {
-          ...tile,
-          building: {
-            ...b,
-            storedItems: stored,
-            craftQueue: mutQueue,
-            productionProgress: prog,
-          },
-        });
       }
-    }
-
-    if (
-      workingTiles !== null ||
-      nextInventory !== cur.inventory ||
-      nextSeedPouch !== cur.seedPouch ||
-      harvestSerial !== (cur.harvestSerial ?? 0)
-    ) {
-      cur = {
-        ...cur,
-        ...(workingTiles !== null ? { tiles: workingTiles } : {}),
-        inventory: nextInventory,
-        seedPouch: nextSeedPouch,
-        harvestSerial,
-      };
     }
 
     // Expand frontier island map if Town Hall upgrade finished in this slice
     if (thExpandedTo !== null) {
-      cur = { ...cur, ...expandTownMapForLevel(cur, thExpandedTo) };
+      const expanded = expandTownMapForLevel(buildSnapshotView(), thExpandedTo);
+      workTiles = expanded.tiles.slice();
+      clonedBuildingFlags = new Uint8Array(workTiles.length);
+      curTrees = expanded.wildTrees as WildTree[];
+      curObstacles = expanded.groundObstacles as GroundObstacle[];
+      curPonds = expanded.ponds as NaturalPond[];
       clearAllLegCaches();
-      rebuildBuildingTileIndex(cur.tiles);
+      rebuildBuildingTileIndex();
       treeLoopDirty = true;
       obsLoopDirty = true;
       pondLoopDirty = true;
     }
 
-    // Recompute direct material caps, RPG Inventory slot cap & TH level ONLY when a building/TH completed!
     if (anyBuildingCompletedInSlice || thExpandedTo !== null) {
-      cachedMaterialCaps = calculateCoreMaterialCaps(cur);
-      cachedRpgSlotCap = calculateRpgInventorySlotCap(cur);
-      cachedThLevel = getTownHallLevel(cur);
-      cachedHungerInterval = Math.max(1, effectiveHungerEffortIntervalSeconds(cur));
-      depotFlags = computeStorageDepotFlags(cur.tiles);
-      cachedHasOperationalStaffedBarn = depotFlags.hasBarn;
+      const cv = calcCapsView();
+      cachedMaterialCaps = calculateCoreMaterialCaps(cv);
+      cachedRpgSlotCap = calculateRpgInventorySlotCap(cv);
+      cachedThLevel = getTownHallLevel(cv);
+      cachedHungerInterval = Math.max(1, effectiveHungerEffortIntervalSeconds({ tiles: workTiles }));
+      depotFlags = computeDepotFlags();
       regrowthAtCap = false;
     }
-    const materialCaps = cachedMaterialCaps;
-    const rpgSlotCap = cachedRpgSlotCap;
 
-    // 5. Step Authoritative Unit-Based Smart Haulers (zero hunger cost & never paused by hunger)
+    // 4. Step Authoritative Smart Haulers (zero hunger cost & never paused by hunger)
     if (simulateHaulers && storageTileIndices.length > 0) {
-      const storageIds: string[] = [];
+      const activeStorageIds: { id: string; tileIdx: number }[] = [];
       for (let si = 0; si < storageTileIndices.length; si += 1) {
-        const b = cur.tiles[storageTileIndices[si]!]!.building;
+        const sIdx = storageTileIndices[si]!;
+        const b = workTiles[sIdx]!.building;
         if (
           b &&
           isBuildingOperational(b) &&
@@ -5457,290 +5349,252 @@ export function applyElapsedTrueTime(
           b.workerArrived !== false &&
           !options.pausedHaulerStorageIds?.has(b.id)
         ) {
-          storageIds.push(b.id);
+          activeStorageIds.push({ id: b.id, tileIdx: sIdx });
         }
       }
-      if (storageIds.length > 0) {
-      let haulerTiles: GridTile[] | null = null;
-      const ensureHaulerTiles = (): GridTile[] => {
-        if (haulerTiles === null) {
-          haulerTiles = cur.tiles.slice();
-          cur = { ...cur, tiles: haulerTiles };
-        }
-        return haulerTiles;
-      };
-      const depositCargoSafely = (
+
+      const depositCargo = (
         cargo: ItemBag,
         seedCargo: SeedPouch | undefined,
         targetBuildingId: string,
         storageBuilding: PlacedBuilding,
-        recordDropoffEvent: boolean,
+        recordEvent: boolean,
       ): void => {
-        let depositedBag: ItemBag = {};
-        let depositedSeeds: SeedPouch = {};
+        let depositedBag: MutableItemBag | null = null;
+        let depositedSeeds: MutableSeedPouch | null = null;
         let depositedUnits = 0;
-        let inv = cur.inventory;
-        let pouch = cur.seedPouch;
-        const undeposited: MutableItemBag = {};
-        const undepositedSeeds: MutableSeedPouch = {};
-        let hasUndeposited = false;
-        let hasUndepositedSeeds = false;
+        let undeposited: MutableItemBag | null = null;
+        let undepositedSeeds: MutableSeedPouch | null = null;
 
         if (seedCargo) {
-          for (const [sk, sv] of Object.entries(seedCargo)) {
-            if (!isValidSeedItemId(sk) || !sv || sv <= 0) continue;
-            const want = Math.floor(sv);
-            const room = maxAddableToRpgInventory(
-              pouch,
-              inv,
-              cachedThLevel,
-              { kind: 'seed', seedId: sk },
-              { explicitSlotCap: rpgSlotCap },
-            );
-            const added = Math.min(want, room);
-            if (added > 0) {
-              pouch = addSeedToPouch(pouch, sk, added);
-              if (recordDropoffEvent) {
-                depositedSeeds = addSeedToPouch(depositedSeeds, sk, added);
-                depositedUnits += added;
-              }
+          for (const sk in seedCargo) {
+            if (!Object.hasOwn(seedCargo, sk) || !isValidSeedItemId(sk)) continue;
+            const raw = seedCargo[sk];
+            if (!raw || raw <= 0) continue;
+            const want = Math.floor(raw);
+            const added = pouchAdd(sk, want);
+            if (added > 0 && recordEvent) {
+              if (!depositedSeeds) depositedSeeds = {};
+              depositedSeeds[sk] = (depositedSeeds[sk] ?? 0) + added;
+              depositedUnits += added;
             }
             const leftover = want - added;
             if (leftover > 0) {
+              if (!undepositedSeeds) undepositedSeeds = {};
               undepositedSeeds[sk] = (undepositedSeeds[sk] ?? 0) + leftover;
-              hasUndepositedSeeds = true;
             }
           }
         }
 
-        for (const [k, v] of Object.entries(cargo)) {
-          if (!isValidStorableItemId(k) || !v || v <= 0) continue;
-          const want = Math.floor(v);
+        for (const k in cargo) {
+          if (!Object.hasOwn(cargo, k) || !isValidStorableItemId(k)) continue;
+          const raw = cargo[k];
+          if (!raw || raw <= 0) continue;
+          const want = Math.floor(raw);
           let added = 0;
           if (isCoreMaterialId(k)) {
-            const res = addCoreMaterialClamped(inv, materialCaps, k, want);
-            inv = res.inventory;
-            added = res.added;
-          } else {
-            const room = freeRoomForHaulerItem(
-              cur,
-              materialCaps,
-              rpgSlotCap,
-              cachedThLevel,
-              k,
-              inv,
-              pouch,
-            );
+            const curQ = workInv[k] ?? 0;
+            const room = Math.max(0, Math.floor(cachedMaterialCaps[k] ?? 0) - curQ);
             added = Math.min(want, room);
-            if (added > 0) {
-              inv = addItemToBagUnclamped(inv, k, added);
-            }
+            if (added > 0) invAdd(k, added);
+          } else if (!isRpgInventoryFoodItem(k)) {
+            const stackSize = rpgInventoryStackSizeFor({ kind: 'item', itemId: k });
+            const room = maxAddableWithUsedSlots(usedRpgSlots, workInv[k] ?? 0, stackSize, cachedRpgSlotCap);
+            added = Math.min(want, room);
+            if (added > 0) invAdd(k, added);
           }
-          if (added > 0 && recordDropoffEvent) {
-            depositedBag = addItemToBagUnclamped(depositedBag, k, added);
+          if (added > 0 && recordEvent) {
+            if (!depositedBag) depositedBag = {};
+            depositedBag[k] = (depositedBag[k] ?? 0) + added;
             depositedUnits += added;
           }
           const leftover = want - added;
           if (leftover > 0) {
+            if (!undeposited) undeposited = {};
             undeposited[k] = (undeposited[k] ?? 0) + leftover;
-            hasUndeposited = true;
           }
         }
 
-        cur = { ...cur, inventory: inv, seedPouch: pouch };
-        if (hasUndeposited || hasUndepositedSeeds) {
-          // Return any undeposited overflow back to source producer (or deposit unclamped if producer demolished)
+        if (undeposited || undepositedSeeds) {
           const srcIdx = tileIndexByBuildingId.get(targetBuildingId);
-          const sourceTile = srcIdx !== undefined ? cur.tiles[srcIdx] : undefined;
-          if (sourceTile?.building && srcIdx !== undefined) {
-            let nextSrcSeeds = sourceTile.building.storedSeeds;
-            if (hasUndepositedSeeds) {
-              for (const [sk, sq] of Object.entries(undepositedSeeds)) {
-                if (isValidSeedItemId(sk) && sq && sq > 0) {
-                  nextSrcSeeds = addSeedToPouch(nextSrcSeeds, sk, sq);
+          if (srcIdx !== undefined && workTiles[srcIdx]?.building) {
+            const srcMb = getMutBuilding(srcIdx);
+            if (undeposited) {
+              for (const k in undeposited) {
+                if (Object.hasOwn(undeposited, k) && isValidStorableItemId(k)) {
+                  const q = undeposited[k];
+                  if (q && q > 0) crateAdd(srcIdx, srcMb, k, q);
                 }
               }
             }
-            const cleanSrcSeeds =
-              nextSrcSeeds && Object.keys(nextSrcSeeds).length > 0
-                ? nextSrcSeeds
-                : undefined;
-            ensureHaulerTiles()[srcIdx] = {
-              ...sourceTile,
-              building: {
-                ...sourceTile.building,
-                storedItems: hasUndeposited
-                  ? addItemsToBagUnclamped(sourceTile.building.storedItems, undeposited)
-                  : sourceTile.building.storedItems,
-                storedSeeds: cleanSrcSeeds,
-              },
-            };
+            if (undepositedSeeds) {
+              for (const sk in undepositedSeeds) {
+                if (Object.hasOwn(undepositedSeeds, sk) && isValidSeedItemId(sk)) {
+                  const q = undepositedSeeds[sk];
+                  if (q && q > 0) crateSeedAdd(srcMb, sk, q);
+                }
+              }
+            }
           } else {
-            let fallbackInv = cur.inventory;
-            let fallbackSeeds = cur.seedPouch;
-            if (hasUndeposited) {
-              fallbackInv = addItemsToBagUnclamped(fallbackInv, undeposited);
-              if (recordDropoffEvent) {
-                for (const [k, qty] of Object.entries(undeposited)) {
-                  if (!isValidStorableItemId(k) || !qty || qty <= 0) continue;
-                  depositedBag = addItemToBagUnclamped(depositedBag, k, qty);
-                  depositedUnits += qty;
+            if (undeposited) {
+              for (const k in undeposited) {
+                if (Object.hasOwn(undeposited, k) && isValidStorableItemId(k)) {
+                  const q = undeposited[k];
+                  if (q && q > 0) {
+                    invAdd(k, q);
+                    if (recordEvent) {
+                      if (!depositedBag) depositedBag = {};
+                      depositedBag[k] = (depositedBag[k] ?? 0) + q;
+                      depositedUnits += q;
+                    }
+                  }
                 }
               }
             }
-            if (hasUndepositedSeeds) {
-              for (const [sk, sq] of Object.entries(undepositedSeeds)) {
-                if (!isValidSeedItemId(sk) || !sq || sq <= 0) continue;
-                fallbackSeeds = addSeedToPouch(fallbackSeeds, sk, sq);
-                if (recordDropoffEvent) {
-                  depositedSeeds = addSeedToPouch(depositedSeeds, sk, sq);
-                  depositedUnits += sq;
+            if (undepositedSeeds) {
+              for (const sk in undepositedSeeds) {
+                if (Object.hasOwn(undepositedSeeds, sk) && isValidSeedItemId(sk)) {
+                  const q = undepositedSeeds[sk];
+                  if (q && q > 0) {
+                    pouchAdd(sk, q);
+                    if (recordEvent) {
+                      if (!depositedSeeds) depositedSeeds = {};
+                      depositedSeeds[sk] = (depositedSeeds[sk] ?? 0) + q;
+                      depositedUnits += q;
+                    }
+                  }
                 }
               }
             }
-            cur = { ...cur, inventory: fallbackInv, seedPouch: fallbackSeeds };
           }
         }
 
-        if (recordDropoffEvent && depositedUnits > 0) {
-          const hasDepositedSeeds = Object.keys(depositedSeeds).length > 0;
+        if (recordEvent && depositedUnits > 0) {
           haulerDropoffs.push({
             storageId: storageBuilding.id,
             row: storageBuilding.row,
             col: storageBuilding.col,
-            items: depositedBag,
-            ...(hasDepositedSeeds ? { seeds: depositedSeeds } : {}),
+            items: depositedBag ?? {},
+            ...(depositedSeeds ? { seeds: depositedSeeds } : {}),
             totalUnits: depositedUnits,
           });
         }
       };
 
       if (fastOffline) {
-        let fastBarnUsedSlots = -1;
-        for (const sid of storageIds) {
-          const sTileIdx = tileIndexByBuildingId.get(sid);
-          if (sTileIdx === undefined) continue;
-          const sTile = cur.tiles[sTileIdx];
-          const sb = sTile?.building;
-          if (!sTile || !sb) continue;
+        // Pre-bucket non-empty collectible indices per depot ONCE per slice (avoids 288 full scans!)
+        const depotBuckets: Record<StorageDepotFamily, number[]> = {
+          WOOD: [],
+          STONE: [],
+          GRANARY_BARN: [],
+        };
+        for (let i = 0; i < collectibleTileIndices.length; i += 1) {
+          const tIdx = collectibleTileIndices[i]!;
+          const b = workTiles[tIdx]!.building;
+          if (!b || ((buildingUnits[tIdx] ?? 0) <= 0 && !b.storedSeeds)) continue;
+          const d = depotFamilyForBuildingOutput(b.type);
+          if (d) depotBuckets[d].push(tIdx);
+        }
+
+        const fastSnapshotForLoad: TownState = {
+          ...state,
+          tiles: workTiles,
+          inventory: workInv,
+          seedPouch: workSeedPouch,
+        };
+
+        for (let ai = 0; ai < activeStorageIds.length; ai += 1) {
+          const { tileIdx: sTileIdx } = activeStorageIds[ai]!;
+          const sb = workTiles[sTileIdx]!.building!;
           const depot = storageDepotForBuildingType(sb.type);
           if (!depot) continue;
 
           if (sb.haulerTrip != null) {
             if (sb.haulerTrip.phase === 'TO_DROPOFF') {
-              depositCargoSafely(
+              depositCargo(
                 sb.haulerTrip.cargo,
                 sb.haulerTrip.seedCargo,
                 sb.haulerTrip.targetBuildingId,
                 sb,
                 false,
               );
-              fastBarnUsedSlots = -1;
             }
-            const curSTile = cur.tiles[sTileIdx]!;
-            if (curSTile.building) {
-              ensureHaulerTiles()[sTileIdx] = {
-                ...curSTile,
-                building: { ...curSTile.building, haulerTrip: null },
-              };
-            }
+            getMutBuilding(sTileIdx).haulerTrip = null;
           }
+
+          const bucket = depotBuckets[depot];
+          if (bucket.length === 0) continue;
 
           if (
             sb.type === 'WOOD_STORAGE' &&
-            getItemCount(cur.inventory, 'WOOD') >= materialCaps.WOOD &&
-            getItemCount(cur.inventory, 'MILLED_LUMBER') >= materialCaps.MILLED_LUMBER
+            (workInv.WOOD ?? 0) >= cachedMaterialCaps.WOOD &&
+            (workInv.MILLED_LUMBER ?? 0) >= cachedMaterialCaps.MILLED_LUMBER
           ) {
             continue;
           }
           if (
             sb.type === 'STONE_STORAGE' &&
-            getItemCount(cur.inventory, 'STONE') >= materialCaps.STONE &&
-            getItemCount(cur.inventory, 'CUT_STONE') >= materialCaps.CUT_STONE
+            (workInv.STONE ?? 0) >= cachedMaterialCaps.STONE &&
+            (workInv.CUT_STONE ?? 0) >= cachedMaterialCaps.CUT_STONE
           ) {
             continue;
           }
 
           const carryCap = haulerCarryUnitsForBuilding(sb.type, sb.level);
           let remainingBudget = Math.max(carryCap, Math.ceil((dt / 18) * carryCap));
-          for (let iter = 0; iter < 32 && remainingBudget > 0; iter += 1) {
-            if (depot === 'GRANARY_BARN' && fastBarnUsedSlots < 0) {
-              fastBarnUsedSlots = countUsedRpgInventorySlots(cur.seedPouch, cur.inventory);
-            }
-            const target = findBestHaulerTarget(
-              cur,
-              depot,
-              EMPTY_STRING_SET,
-              materialCaps,
-              rpgSlotCap,
-              cachedThLevel,
-              depot === 'GRANARY_BARN' ? fastBarnUsedSlots : 0,
-              collectibleTileIndices,
-            );
-            if (!target) break;
-            const tIdx = tileIndexByBuildingId.get(target.id);
-            const targetTile = tIdx !== undefined ? cur.tiles[tIdx] : undefined;
-            const tb = targetTile?.building;
-            if (!targetTile || !tb || tIdx === undefined) break;
-
+          for (let iter = 0; iter < bucket.length && remainingBudget > 0; iter += 1) {
+            const tIdx = bucket[iter]!;
+            const tb = workTiles[tIdx]!.building;
+            if (!tb || ((buildingUnits[tIdx] ?? 0) <= 0 && !tb.storedSeeds)) continue;
             const loaded = greedyLoadHaulerCargo(
-              cur,
+              fastSnapshotForLoad,
               tb.storedItems,
               tb.storedSeeds,
               depot,
               remainingBudget,
-              materialCaps,
-              rpgSlotCap,
+              cachedMaterialCaps,
+              cachedRpgSlotCap,
               cachedThLevel,
             );
-            if (loaded.totalUnits <= 0) break;
-            ensureHaulerTiles()[tIdx] = {
-              ...targetTile,
-              building: {
-                ...tb,
-                storedItems: loaded.remainingStored,
-                storedSeeds: loaded.remainingSeeds,
-              },
-            };
-            depositCargoSafely(loaded.cargo, loaded.seedCargo, tb.id, sb, false);
-            if (depot === 'GRANARY_BARN') fastBarnUsedSlots = -1;
+            if (loaded.totalUnits <= 0) continue;
+            const tMb = getMutBuilding(tIdx);
+            tMb.storedItems = { ...loaded.remainingStored };
+            if (loaded.remainingSeeds) tMb.storedSeeds = { ...loaded.remainingSeeds };
+            else delete (tMb as { storedSeeds?: SeedPouch }).storedSeeds;
+            let seedUnits = 0;
+            for (const sk in loaded.seedCargo) {
+              if (Object.hasOwn(loaded.seedCargo, sk)) {
+                seedUnits += (loaded.seedCargo as Record<string, number>)[sk] ?? 0;
+              }
+            }
+            buildingUnits[tIdx] = Math.max(0, (buildingUnits[tIdx] ?? 0) - (loaded.totalUnits - seedUnits));
+            depositCargo(loaded.cargo, loaded.seedCargo, tb.id, sb, false);
             remainingBudget -= loaded.totalUnits;
           }
         }
 
-        // Clamp any continuously-hauled raw producer crate back to `maxLocalUnits` if town storage
-        // filled mid-slice so no producer crate ever exceeds its physical local capacity.
+        // Clamp continuously hauled raw producer crates back to maxLocalUnits if town storage filled mid-slice
         if (hasActiveWoodHaulerWithRoom || hasActiveStoneHaulerWithRoom) {
           for (let ri = 0; ri < rawProducerTileIndices.length; ri += 1) {
             const i = rawProducerTileIndices[ri]!;
-            const t = cur.tiles[i]!;
-            const rb = t.building;
+            const rb = workTiles[i]!.building;
             if (!rb) continue;
             const maxUnits = buildingMaxLocalUnits(rb);
-            const curUnits = computeBagUnitCount(rb.storedItems);
+            const curUnits = buildingUnits[i] ?? 0;
             if (curUnits >= maxUnits) {
               const item = BUILDING_DEFINITIONS[rb.type].blueprint.producesItem!;
               const excess = Math.max(0, curUnits - maxUnits);
-              const clampedStored =
-                excess > 0 ? { [item]: maxUnits } : rb.storedItems;
-              if (excess > 0) {
-                const prevEarned = getItemCount(earnedItems, item);
-                const nextEarnedQty = Math.max(0, prevEarned - excess);
-                const nextEarned: MutableItemBag = { ...earnedItems };
-                if (nextEarnedQty > 0) nextEarned[item] = nextEarnedQty;
-                else delete nextEarned[item];
-                earnedItems = nextEarned;
-              }
               if (excess > 0 || rb.cycleSecondsElapsed !== 0 || rb.productionProgress !== 0) {
-                ensureHaulerTiles()[i] = {
-                  ...t,
-                  building: {
-                    ...rb,
-                    storedItems: clampedStored,
-                    cycleSecondsElapsed: 0,
-                    productionProgress: 0,
-                  },
-                };
+                const mb = getMutBuilding(i);
+                if (excess > 0) {
+                  mb.storedItems = { [item]: maxUnits };
+                  buildingUnits[i] = maxUnits;
+                  const prevE = workEarned[item] ?? 0;
+                  if (prevE - excess > 0) workEarned[item] = prevE - excess;
+                  else delete workEarned[item];
+                }
+                mb.cycleSecondsElapsed = 0;
+                mb.productionProgress = 0;
               }
             }
           }
@@ -5748,52 +5602,29 @@ export function applyElapsedTrueTime(
       } else {
         const reservedTargets = new Set<string>();
         for (let si = 0; si < storageTileIndices.length; si += 1) {
-          const b = cur.tiles[storageTileIndices[si]!]!.building;
-          if (
-            b &&
-            isBuildingOperational(b) &&
-            b.assignedWorkers > 0 &&
-            b.haulerTrip?.targetBuildingId
-          ) {
+          const b = workTiles[storageTileIndices[si]!]!.building;
+          if (b && isBuildingOperational(b) && b.assignedWorkers > 0 && b.haulerTrip?.targetBuildingId) {
             reservedTargets.add(b.haulerTrip.targetBuildingId);
           }
         }
-        let onlineBarnUsedSlots = -1;
-
-        for (const sid of storageIds) {
-          const sTileIdx = tileIndexByBuildingId.get(sid);
-          if (sTileIdx === undefined) continue;
-          const sTile = cur.tiles[sTileIdx];
-          const sb = sTile?.building;
-          if (!sTile || !sb) continue;
+        for (let ai = 0; ai < activeStorageIds.length; ai += 1) {
+          const { id: sid, tileIdx: sTileIdx } = activeStorageIds[ai]!;
+          const sb = workTiles[sTileIdx]!.building!;
           const depot = storageDepotForBuildingType(sb.type);
           if (!depot) continue;
           const carryCap = haulerCarryUnitsForBuilding(sb.type, sb.level);
-
           let trip: HaulerTripState | null = sb.haulerTrip ?? null;
           let remDt = preReadyHaulerDepots.has(sid) ? dt : 0;
 
           for (let iter = 0; iter < 16; iter += 1) {
             if (!trip) {
-              if (depot === 'GRANARY_BARN' && onlineBarnUsedSlots < 0) {
-                onlineBarnUsedSlots = countUsedRpgInventorySlots(cur.seedPouch, cur.inventory);
-              }
-              const target = findBestHaulerTarget(
-                cur,
-                depot,
-                reservedTargets,
-                materialCaps,
-                rpgSlotCap,
-                cachedThLevel,
-                depot === 'GRANARY_BARN' ? onlineBarnUsedSlots : 0,
-                collectibleTileIndices,
-              );
+              const target = findBestTargetFast(depot, reservedTargets);
               if (!target) break;
-              const outDur = getCachedHaulerLegDuration(cur, sb, target, false);
-              reservedTargets.add(target.id);
+              const outDur = getLegDurationHauler(sb, target.building, false);
+              reservedTargets.add(target.building.id);
               trip = {
                 phase: 'TO_PRODUCER',
-                targetBuildingId: target.id,
+                targetBuildingId: target.building.id,
                 cargo: {},
                 carryUnits: 0,
                 legElapsedSeconds: 0,
@@ -5801,34 +5632,30 @@ export function applyElapsedTrueTime(
               };
               if (remDt <= 1e-7) break;
             }
-
             if (remDt <= 1e-7) break;
-
             const needed = Math.max(0, trip.legTotalSeconds - trip.legElapsedSeconds);
             if (remDt + 1e-7 < needed) {
               trip = { ...trip, legElapsedSeconds: trip.legElapsedSeconds + remDt };
               remDt = 0;
               break;
             }
-
             remDt = Math.max(0, remDt - needed);
             if (trip.phase === 'TO_PRODUCER') {
               const tIdx = tileIndexByBuildingId.get(trip.targetBuildingId);
-              const targetTile = tIdx !== undefined ? cur.tiles[tIdx] : undefined;
-              const tb = targetTile?.building;
-              if (!targetTile || !tb || tIdx === undefined) {
+              const tb = tIdx !== undefined ? workTiles[tIdx]?.building : undefined;
+              if (!tb || tIdx === undefined) {
                 reservedTargets.delete(trip.targetBuildingId);
                 trip = null;
                 continue;
               }
               const loaded = greedyLoadHaulerCargo(
-                cur,
+                { ...state, inventory: workInv, seedPouch: workSeedPouch },
                 tb.storedItems,
                 tb.storedSeeds,
                 depot,
                 carryCap,
-                materialCaps,
-                rpgSlotCap,
+                cachedMaterialCaps,
+                cachedRpgSlotCap,
                 cachedThLevel,
               );
               if (loaded.totalUnits <= 0) {
@@ -5836,15 +5663,15 @@ export function applyElapsedTrueTime(
                 trip = null;
                 break;
               }
-              ensureHaulerTiles()[tIdx] = {
-                ...targetTile,
-                building: {
-                  ...tb,
-                  storedItems: loaded.remainingStored,
-                  storedSeeds: loaded.remainingSeeds,
-                },
-              };
-              const returnDur = getCachedHaulerLegDuration(cur, sb, tb, true);
+              const tMb = getMutBuilding(tIdx);
+              tMb.storedItems = { ...loaded.remainingStored };
+              if (loaded.remainingSeeds) tMb.storedSeeds = { ...loaded.remainingSeeds };
+              else delete (tMb as { storedSeeds?: SeedPouch }).storedSeeds;
+              buildingUnits[tIdx] = Math.max(
+                0,
+                (buildingUnits[tIdx] ?? 0) - loaded.totalUnits + Object.values(loaded.seedCargo).reduce((a, b) => a + (b ?? 0), 0),
+              );
+              const returnDur = getLegDurationHauler(sb, tb, true);
               const hasSeedCargo = Object.keys(loaded.seedCargo).length > 0;
               trip = {
                 phase: 'TO_DROPOFF',
@@ -5856,38 +5683,28 @@ export function applyElapsedTrueTime(
                 legTotalSeconds: returnDur,
               };
             } else {
-              depositCargoSafely(
-                trip.cargo,
-                trip.seedCargo,
-                trip.targetBuildingId,
-                sb,
-                true,
-              );
-              onlineBarnUsedSlots = -1;
+              depositCargo(trip.cargo, trip.seedCargo, trip.targetBuildingId, sb, true);
               reservedTargets.delete(trip.targetBuildingId);
               trip = null;
             }
           }
-
-          const latestSTile = cur.tiles[sTileIdx]!;
-          if (latestSTile.building && latestSTile.building.haulerTrip !== trip) {
-            ensureHaulerTiles()[sTileIdx] = {
-              ...latestSTile,
-              building: { ...latestSTile.building, haulerTrip: trip },
-            };
+          if (workTiles[sTileIdx]!.building!.haulerTrip !== trip) {
+            getMutBuilding(sTileIdx).haulerTrip = trip;
           }
         }
       }
-      }
     }
 
-    // 6. Step Wilderness Trees (Growth + Chopping), Ground Obstacles & Ponds (Fish Regen + Cooldown + Filling)
-    // Structural sharing + dirty flags: skip full scans when no entity needs ticking.
-    let nextTrees: WildTree[] | null = null;
+    // 5. Step Wilderness Trees, Ground Obstacles & Ponds (in `fastOffline`, run once after loop!)
+    if (!fastOffline) {
+    const prevTreeLen = curTrees.length;
+    const prevObsLen = curObstacles.length;
+    const prevPondLen = curPonds.length;
     if (treeLoopDirty || hasActiveTreeWork) {
+      let nextTrees: WildTree[] | null = null;
       let anyTreeWork = false;
-      for (let i = 0; i < cur.wildTrees.length; i += 1) {
-        const tree = cur.wildTrees[i]!;
+      for (let i = 0; i < curTrees.length; i += 1) {
+        const tree = curTrees[i]!;
         if (tree.clearingJob) {
           anyTreeWork = true;
           const arrived = tree.clearingJob.workerArrived || autoArrive;
@@ -5896,7 +5713,7 @@ export function applyElapsedTrueTime(
             continue;
           }
           const rem = tree.clearingJob.remainingSeconds - dt * hungerMult;
-          if (nextTrees === null) nextTrees = cur.wildTrees.slice(0, i);
+          if (nextTrees === null) nextTrees = curTrees.slice(0, i);
           if (rem > 1e-7) {
             nextTrees.push({
               ...tree,
@@ -5904,85 +5721,89 @@ export function applyElapsedTrueTime(
             });
           } else {
             const spec = TREE_STAGE_SPECS[tree.stage];
-            const res = addCoreMaterialClamped(
-              cur.inventory,
-              materialCaps,
-              'WOOD',
+            const added = Math.min(
               spec.woodYield,
+              Math.max(0, cachedMaterialCaps.WOOD - (workInv.WOOD ?? 0)),
             );
-            cur = { ...cur, inventory: res.inventory };
-            earnedItems = addItemToBagUnclamped(earnedItems, 'WOOD', res.added);
+            if (added > 0) {
+              invAdd('WOOD', added);
+              earnedAdd('WOOD', added);
+            }
             applyRationPointCost(spec.pantryRationCost);
           }
           continue;
         }
-
         const spec = TREE_STAGE_SPECS[tree.stage];
         if (spec.nextStage && spec.growthToNextSeconds) {
           anyTreeWork = true;
-          if (nextTrees === null) nextTrees = cur.wildTrees.slice(0, i);
-          const g = tree.growthSecondsElapsed + dt;
-          if (g >= spec.growthToNextSeconds) {
-            nextTrees.push({
-              ...tree,
-              stage: spec.nextStage,
-              growthSecondsElapsed: g - spec.growthToNextSeconds,
-            });
-          } else {
-            nextTrees.push({ ...tree, growthSecondsElapsed: g });
+          if (nextTrees === null) nextTrees = curTrees.slice(0, i);
+          let stage = tree.stage;
+          let g = tree.growthSecondsElapsed + dt;
+          let curSpec = spec;
+          while (curSpec.nextStage && curSpec.growthToNextSeconds && g >= curSpec.growthToNextSeconds) {
+            g -= curSpec.growthToNextSeconds;
+            stage = curSpec.nextStage;
+            curSpec = TREE_STAGE_SPECS[stage];
           }
+          nextTrees.push({
+            ...tree,
+            stage,
+            growthSecondsElapsed: curSpec.nextStage ? g : 0,
+          });
         } else if (nextTrees !== null) {
           nextTrees.push(tree);
         }
       }
+      if (nextTrees !== null) curTrees = nextTrees;
       hasActiveTreeWork = anyTreeWork;
       treeLoopDirty = false;
     }
 
-    let nextObstacles: GroundObstacle[] | null = null;
     if (obsLoopDirty || hasActiveObsWork) {
+      let nextObs: GroundObstacle[] | null = null;
       let anyObsWork = false;
-      for (let i = 0; i < cur.groundObstacles.length; i += 1) {
-        const obs = cur.groundObstacles[i]!;
+      for (let i = 0; i < curObstacles.length; i += 1) {
+        const obs = curObstacles[i]!;
         if (!obs.clearingJob) {
-          if (nextObstacles !== null) nextObstacles.push(obs);
+          if (nextObs !== null) nextObs.push(obs);
           continue;
         }
         anyObsWork = true;
         const arrived = obs.clearingJob.workerArrived || autoArrive;
         if (!arrived) {
-          if (nextObstacles !== null) nextObstacles.push(obs);
+          if (nextObs !== null) nextObs.push(obs);
           continue;
         }
-        if (nextObstacles === null) nextObstacles = cur.groundObstacles.slice(0, i);
+        if (nextObs === null) nextObs = curObstacles.slice(0, i);
         const rem = obs.clearingJob.remainingSeconds - dt * hungerMult;
         if (rem > 1e-7) {
-          nextObstacles.push({
+          nextObs.push({
             ...obs,
             clearingJob: { ...obs.clearingJob, workerArrived: true, remainingSeconds: rem },
           });
         } else {
           const spec = GROUND_OBSTACLE_SPECS[obs.kind];
-          const res = addCoreMaterialClamped(
-            cur.inventory,
-            materialCaps,
-            spec.yieldItem,
+          const added = Math.min(
             spec.yieldAmount,
+            Math.max(0, cachedMaterialCaps[spec.yieldItem] - (workInv[spec.yieldItem] ?? 0)),
           );
-          cur = { ...cur, inventory: res.inventory };
-          earnedItems = addItemToBagUnclamped(earnedItems, spec.yieldItem, res.added);
+          if (added > 0) {
+            invAdd(spec.yieldItem, added);
+            earnedAdd(spec.yieldItem, added);
+          }
           applyRationPointCost(spec.pantryRationCost);
         }
       }
+      if (nextObs !== null) curObstacles = nextObs;
       hasActiveObsWork = anyObsWork;
       obsLoopDirty = false;
     }
 
-    let nextPonds: NaturalPond[] | null = null;
     if (pondLoopDirty || hasActivePondWork) {
+      let nextPonds: NaturalPond[] | null = null;
       let anyPondWork = false;
-      for (let i = 0; i < cur.ponds.length; i += 1) {
-        const pond = cur.ponds[i]!;
+      for (let i = 0; i < curPonds.length; i += 1) {
+        const pond = curPonds[i]!;
         if (pond.clearingJob) {
           anyPondWork = true;
           const arrived = pond.clearingJob.workerArrived || autoArrive;
@@ -5990,7 +5811,7 @@ export function applyElapsedTrueTime(
             if (nextPonds !== null) nextPonds.push(pond);
             continue;
           }
-          if (nextPonds === null) nextPonds = cur.ponds.slice(0, i);
+          if (nextPonds === null) nextPonds = curPonds.slice(0, i);
           const rem = pond.clearingJob.remainingSeconds - dt * hungerMult;
           if (rem > 1e-7) {
             nextPonds.push({
@@ -6002,7 +5823,6 @@ export function applyElapsedTrueTime(
           }
           continue;
         }
-
         const prevFish = pond.fishAvailable ?? POND_MAX_FISH;
         const prevRegen = pond.fishRegenElapsedSeconds ?? 0;
         const prevCd = pond.fishingCooldownRemainingSeconds ?? 0;
@@ -6023,7 +5843,7 @@ export function applyElapsedTrueTime(
         if (fish === prevFish && regen === prevRegen && cd === prevCd) {
           if (nextPonds !== null) nextPonds.push(pond);
         } else {
-          if (nextPonds === null) nextPonds = cur.ponds.slice(0, i);
+          if (nextPonds === null) nextPonds = curPonds.slice(0, i);
           nextPonds.push({
             ...pond,
             fishAvailable: fish,
@@ -6032,139 +5852,256 @@ export function applyElapsedTrueTime(
           });
         }
       }
+      if (nextPonds !== null) curPonds = nextPonds;
       hasActivePondWork = anyPondWork;
       pondLoopDirty = false;
     }
 
-    const finalTrees = nextTrees ?? cur.wildTrees;
-    const finalObstacles = nextObstacles ?? cur.groundObstacles;
-    const finalPonds = nextPonds ?? cur.ponds;
     if (
-      finalTrees.length !== cur.wildTrees.length ||
-      finalObstacles.length !== cur.groundObstacles.length ||
-      finalPonds.length !== cur.ponds.length
+      curTrees.length !== prevTreeLen ||
+      curObstacles.length !== prevObsLen ||
+      curPonds.length !== prevPondLen
     ) {
       clearAllLegCaches();
       regrowthAtCap = false;
     }
-
-    cur = {
-      ...cur,
-      pantryRations: Math.max(0, Math.min(MAX_WELL_FED_TOWN_FOOD_RATIONS, slicePantry)),
-      foodConsumptionRemainderSeconds: foodRem,
-      ...(nextTrees !== null ? { wildTrees: finalTrees } : {}),
-      ...(nextObstacles !== null ? { groundObstacles: finalObstacles } : {}),
-      ...(nextPonds !== null ? { ponds: finalPonds } : {}),
-    };
-
-    // 7. Passive wilderness regrowth (Sapling trees + rocks/brush; ponds never respawn) & Nature Find spawns
-    let regrowthRem = cur.regrowthRemainderSeconds + dt;
-    let regrowthRolls = cur.regrowthRollCount;
-    if (regrowthAtCap && regrowthRem >= TREE_REGROWTH_INTERVAL_SECONDS) {
-      const skippedRegrowth = Math.floor(regrowthRem / TREE_REGROWTH_INTERVAL_SECONDS);
-      regrowthRem -= skippedRegrowth * TREE_REGROWTH_INTERVAL_SECONDS;
-      regrowthRolls += skippedRegrowth;
     }
-    while (regrowthRem >= TREE_REGROWTH_INTERVAL_SECONDS) {
-      regrowthRem -= TREE_REGROWTH_INTERVAL_SECONDS;
-      if (regrowthAtCap) {
+
+    // 6. Passive wilderness regrowth & Nature Find spawns (run per-slice only in interactive mode;
+    // in `fastOffline`, run once after the loop to avoid scanning 140×140 grids on every slice!)
+    if (!fastOffline) {
+      regrowthRem += dt;
+      if (regrowthAtCap && regrowthRem >= TREE_REGROWTH_INTERVAL_SECONDS) {
+        const skipped = Math.floor(regrowthRem / TREE_REGROWTH_INTERVAL_SECONDS);
+        regrowthRem -= skipped * TREE_REGROWTH_INTERVAL_SECONDS;
+        regrowthRolls += skipped;
+      }
+      while (regrowthRem >= TREE_REGROWTH_INTERVAL_SECONDS) {
+        regrowthRem -= TREE_REGROWTH_INTERVAL_SECONDS;
+        if (regrowthAtCap) {
+          regrowthRolls += 1;
+          continue;
+        }
+        const regrown = rollOutskirtsNaturalRegrowth({
+          ...buildSnapshotView(),
+          regrowthRollCount: regrowthRolls,
+        });
         regrowthRolls += 1;
-        continue;
-      }
-      const regrown = rollOutskirtsNaturalRegrowth({
-        ...cur,
-        regrowthRollCount: regrowthRolls,
-      });
-      regrowthRolls += 1;
-      if (!regrown) {
-        regrowthAtCap = true;
-      } else if (regrown.kind === 'tree') {
-        cur = { ...cur, wildTrees: [...cur.wildTrees, regrown.tree] };
-        treeLoopDirty = true;
-        invalidateLegCachesAtFootprint(regrown.tree.microRow, regrown.tree.microCol, 3);
-      } else if (regrown.kind === 'obstacle') {
-        cur = { ...cur, groundObstacles: [...cur.groundObstacles, regrown.obstacle] };
-        obsLoopDirty = true;
-        invalidateLegCachesAtFootprint(
-          regrown.obstacle.microRow,
-          regrown.obstacle.microCol,
-          GROUND_OBSTACLE_SPECS[regrown.obstacle.kind].footprintSize,
-        );
-      }
-    }
-
-    let nfRem = (cur.natureFindRemainderSeconds ?? 0) + dt;
-    let nfRolls = cur.natureFindRollCount ?? 0;
-    if (
-      (cur.natureFinds?.length ?? 0) >= MAX_ACTIVE_NATURE_FINDS &&
-      nfRem >= NATURE_FIND_SPAWN_INTERVAL_SECONDS
-    ) {
-      const skippedNf = Math.floor(nfRem / NATURE_FIND_SPAWN_INTERVAL_SECONDS);
-      nfRem -= skippedNf * NATURE_FIND_SPAWN_INTERVAL_SECONDS;
-      nfRolls += skippedNf;
-    }
-    while (nfRem >= NATURE_FIND_SPAWN_INTERVAL_SECONDS) {
-      nfRem -= NATURE_FIND_SPAWN_INTERVAL_SECONDS;
-      if ((cur.natureFinds?.length ?? 0) < MAX_ACTIVE_NATURE_FINDS) {
-        const spawned = rollNatureFindSpawn({ ...cur, natureFindRollCount: nfRolls });
-        if (spawned) {
-          cur = { ...cur, natureFinds: [...(cur.natureFinds ?? []), spawned] };
+        if (!regrown) {
+          regrowthAtCap = true;
+        } else if (regrown.kind === 'tree') {
+          curTrees = [...curTrees, regrown.tree];
+          treeLoopDirty = true;
+          invalidateLegCachesAtFootprint(regrown.tree.microRow, regrown.tree.microCol, 3);
+        } else if (regrown.kind === 'obstacle') {
+          curObstacles = [...curObstacles, regrown.obstacle];
+          obsLoopDirty = true;
+          invalidateLegCachesAtFootprint(
+            regrown.obstacle.microRow,
+            regrown.obstacle.microCol,
+            GROUND_OBSTACLE_SPECS[regrown.obstacle.kind].footprintSize,
+          );
         }
       }
-      nfRolls += 1;
-    }
 
-    cur = {
-      ...cur,
-      regrowthRemainderSeconds: regrowthRem,
-      regrowthRollCount: regrowthRolls,
-      natureFindRemainderSeconds: nfRem,
-      natureFindRollCount: nfRolls,
-    };
-
-    // 8. Step Traveling Merchant using up-to-date Town Hall Level & lazy Dawn/re-roll town context
-    // When more than one full 45m day/night cycle still lies ahead, an upcoming nightfall is guaranteed
-    // to clear today's Seed Wagon anyway — skip rolling throwaway intermediate days.
-    if (remainingSec > FULL_DAY_NIGHT_CYCLE_SECONDS + 1) {
-      cur = {
-        ...cur,
-        travelingMerchant: null,
-        merchantLastRolledDay: Math.max(cur.merchantLastRolledDay ?? 0, cur.dayNumber),
-      };
-    } else {
-      const curMerch = cur.travelingMerchant;
-      const normWc = normalizeCycleSeconds(cur.worldClockSeconds);
-      const needsMerchantTownCtx =
-        normWc < DAY_DURATION_SECONDS &&
-        ((!curMerch && (cur.merchantLastRolledDay ?? 0) < cur.dayNumber) ||
-          (curMerch != null && curMerch.visitDayNumber !== cur.dayNumber) ||
-          anyBuildingCompletedInSlice ||
-          thExpandedTo !== null);
-      const merch = stepTravelingMerchantForClock({
-        currentMerchant: curMerch,
-        lastRolledDay: cur.merchantLastRolledDay,
-        worldSeed: cur.worldSeed,
-        dayNumber: cur.dayNumber,
-        worldClockSeconds: cur.worldClockSeconds,
-        townHallLevel: cachedThLevel,
-        ...(needsMerchantTownCtx ? { townContext: extractMerchantTownContext(cur) } : {}),
-      });
-      cur = {
-        ...cur,
-        travelingMerchant: merch.travelingMerchant,
-        merchantLastRolledDay: merch.merchantLastRolledDay,
-      };
+      nfRem += dt;
+      if (curNatureFinds.length >= MAX_ACTIVE_NATURE_FINDS && nfRem >= NATURE_FIND_SPAWN_INTERVAL_SECONDS) {
+        const skippedNf = Math.floor(nfRem / NATURE_FIND_SPAWN_INTERVAL_SECONDS);
+        nfRem -= skippedNf * NATURE_FIND_SPAWN_INTERVAL_SECONDS;
+        nfRolls += skippedNf;
+      }
+      while (nfRem >= NATURE_FIND_SPAWN_INTERVAL_SECONDS) {
+        nfRem -= NATURE_FIND_SPAWN_INTERVAL_SECONDS;
+        if (curNatureFinds.length < MAX_ACTIVE_NATURE_FINDS) {
+          const spawned = rollNatureFindSpawn({
+            ...buildSnapshotView(),
+            natureFindRollCount: nfRolls,
+          });
+          if (spawned) {
+            curNatureFinds = [...curNatureFinds, spawned];
+          }
+        }
+        nfRolls += 1;
+      }
     }
   }
 
-  cur = { ...cur, totalTicks: cur.totalTicks + 1 };
+  // In `fastOffline`, step trees, obstacles, ponds, regrowth & nature-finds ONCE for totalElapsedSec!
+  if (fastOffline) {
+    const finalHungerMult = describeTownAppetite(pantryRations).speedMultiplier;
+    const applyFinalRationCost = (points: number): void => {
+      if (points <= 0 || pantryRations <= 0) return;
+      foodRem += points * CONTINUOUS_JOB_HUNGER_INTERVAL_SECONDS;
+      const whole = Math.floor((foodRem + 1e-9) / cachedHungerInterval);
+      if (whole > 0) {
+        const ded = Math.min(pantryRations, whole);
+        pantryRations -= ded;
+        totalRationsConsumed += ded;
+        foodRem = pantryRations <= 0 ? 0 : Math.max(0, foodRem - whole * cachedHungerInterval);
+      }
+    };
+
+    let nextTrees: WildTree[] | null = null;
+    for (let i = 0; i < curTrees.length; i += 1) {
+      const tree = curTrees[i]!;
+      if (tree.clearingJob) {
+        const rem = tree.clearingJob.remainingSeconds - totalElapsedSec * finalHungerMult;
+        if (nextTrees === null) nextTrees = curTrees.slice(0, i);
+        if (rem > 1e-7) {
+          nextTrees.push({ ...tree, clearingJob: { ...tree.clearingJob, workerArrived: true, remainingSeconds: rem } });
+        } else {
+          const spec = TREE_STAGE_SPECS[tree.stage];
+          const added = Math.min(spec.woodYield, Math.max(0, cachedMaterialCaps.WOOD - (workInv.WOOD ?? 0)));
+          if (added > 0) { invAdd('WOOD', added); earnedAdd('WOOD', added); }
+          applyFinalRationCost(spec.pantryRationCost);
+        }
+        continue;
+      }
+      const spec = TREE_STAGE_SPECS[tree.stage];
+      if (spec.nextStage && spec.growthToNextSeconds) {
+        let stage = tree.stage;
+        let g = tree.growthSecondsElapsed + totalElapsedSec;
+        let curSpec = spec;
+        while (curSpec.nextStage && curSpec.growthToNextSeconds && g >= curSpec.growthToNextSeconds) {
+          g -= curSpec.growthToNextSeconds;
+          stage = curSpec.nextStage;
+          curSpec = TREE_STAGE_SPECS[stage];
+        }
+        if (nextTrees === null) nextTrees = curTrees.slice(0, i);
+        nextTrees.push({ ...tree, stage, growthSecondsElapsed: curSpec.nextStage ? g : 0 });
+      } else if (nextTrees !== null) {
+        nextTrees.push(tree);
+      }
+    }
+    if (nextTrees !== null) curTrees = nextTrees;
+
+    let nextObs: GroundObstacle[] | null = null;
+    for (let i = 0; i < curObstacles.length; i += 1) {
+      const obs = curObstacles[i]!;
+      if (!obs.clearingJob) { if (nextObs !== null) nextObs.push(obs); continue; }
+      if (nextObs === null) nextObs = curObstacles.slice(0, i);
+      const rem = obs.clearingJob.remainingSeconds - totalElapsedSec * finalHungerMult;
+      if (rem > 1e-7) {
+        nextObs.push({ ...obs, clearingJob: { ...obs.clearingJob, workerArrived: true, remainingSeconds: rem } });
+      } else {
+        const spec = GROUND_OBSTACLE_SPECS[obs.kind];
+        const added = Math.min(spec.yieldAmount, Math.max(0, cachedMaterialCaps[spec.yieldItem] - (workInv[spec.yieldItem] ?? 0)));
+        if (added > 0) { invAdd(spec.yieldItem, added); earnedAdd(spec.yieldItem, added); }
+        applyFinalRationCost(spec.pantryRationCost);
+      }
+    }
+    if (nextObs !== null) curObstacles = nextObs;
+
+    let nextPonds: NaturalPond[] | null = null;
+    for (let i = 0; i < curPonds.length; i += 1) {
+      const pond = curPonds[i]!;
+      if (pond.clearingJob) {
+        if (nextPonds === null) nextPonds = curPonds.slice(0, i);
+        const rem = pond.clearingJob.remainingSeconds - totalElapsedSec * finalHungerMult;
+        if (rem > 1e-7) {
+          nextPonds.push({ ...pond, clearingJob: { ...pond.clearingJob, workerArrived: true, remainingSeconds: rem } });
+        } else {
+          applyFinalRationCost(pondFillRationCost(pond));
+        }
+        continue;
+      }
+      const prevFish = pond.fishAvailable ?? POND_MAX_FISH;
+      const prevRegen = pond.fishRegenElapsedSeconds ?? 0;
+      const prevCd = pond.fishingCooldownRemainingSeconds ?? 0;
+      let fish = prevFish;
+      let regen = prevRegen;
+      if (fish < POND_MAX_FISH) {
+        regen += totalElapsedSec;
+        const gained = Math.floor(regen / POND_FISH_REGEN_SECONDS);
+        if (gained > 0) {
+          fish = Math.min(POND_MAX_FISH, fish + gained);
+          regen = fish >= POND_MAX_FISH ? 0 : regen - gained * POND_FISH_REGEN_SECONDS;
+        }
+      } else regen = 0;
+      const cd = prevCd > 0 ? Math.max(0, prevCd - totalElapsedSec) : 0;
+      if (fish === prevFish && regen === prevRegen && cd === prevCd) {
+        if (nextPonds !== null) nextPonds.push(pond);
+      } else {
+        if (nextPonds === null) nextPonds = curPonds.slice(0, i);
+        nextPonds.push({ ...pond, fishAvailable: fish, fishRegenElapsedSeconds: regen, fishingCooldownRemainingSeconds: cd });
+      }
+    }
+    if (nextPonds !== null) curPonds = nextPonds;
+
+    regrowthRem += totalElapsedSec;
+    if (regrowthRem >= TREE_REGROWTH_INTERVAL_SECONDS) {
+      const skipped = Math.floor(regrowthRem / TREE_REGROWTH_INTERVAL_SECONDS);
+      regrowthRem -= skipped * TREE_REGROWTH_INTERVAL_SECONDS;
+      if (!regrowthAtCap) {
+        const regrown = rollOutskirtsNaturalRegrowth(
+          { ...buildSnapshotView(), regrowthRollCount: regrowthRolls },
+          { fastProbe: true },
+        );
+        if (regrown?.kind === 'tree') curTrees = [...curTrees, regrown.tree];
+        else if (regrown?.kind === 'obstacle') curObstacles = [...curObstacles, regrown.obstacle];
+      }
+      regrowthRolls += skipped;
+    }
+
+    nfRem += totalElapsedSec;
+    if (nfRem >= NATURE_FIND_SPAWN_INTERVAL_SECONDS) {
+      const nfCount = Math.floor(nfRem / NATURE_FIND_SPAWN_INTERVAL_SECONDS);
+      nfRem -= nfCount * NATURE_FIND_SPAWN_INTERVAL_SECONDS;
+      if (curNatureFinds.length < MAX_ACTIVE_NATURE_FINDS) {
+        const spawned = rollNatureFindSpawn(
+          { ...buildSnapshotView(), natureFindRollCount: nfRolls },
+          undefined,
+          { fastProbe: true },
+        );
+        if (spawned) {
+          curNatureFinds = [...curNatureFinds, spawned];
+        }
+      }
+      nfRolls += nfCount;
+    }
+  }
+
+  // 7. Step Traveling Merchant & 6h Frontier Caravan Charter Board once at final timestamp
+  const normWc = normalizeCycleSeconds(worldClockSeconds);
+  const needsMerchantTownCtx =
+    normWc < DAY_DURATION_SECONDS &&
+    ((!curMerchant && merchantLastRolledDay < dayNumber) ||
+      (curMerchant != null && curMerchant.visitDayNumber !== dayNumber) ||
+      anyBuildingCompletedEver);
+  const finalSnap = buildSnapshotView();
+  const merch = stepTravelingMerchantForClock({
+    currentMerchant: curMerchant,
+    lastRolledDay: merchantLastRolledDay,
+    worldSeed: state.worldSeed,
+    dayNumber,
+    worldClockSeconds,
+    townHallLevel: cachedThLevel,
+    ...(needsMerchantTownCtx ? { townContext: extractMerchantTownContext(finalSnap) } : {}),
+  });
+  curMerchant = merch.travelingMerchant;
+  merchantLastRolledDay = merch.merchantLastRolledDay;
+
+  const charterBoard = stepCharterBoardForClock(
+    state.charterBoard,
+    state.worldSeed,
+    targetTrueTimestampMillis,
+    cachedThLevel,
+  );
+
+  const cur: TownState = {
+    ...finalSnap,
+    travelingMerchant: curMerchant,
+    merchantLastRolledDay,
+    ...(charterBoard ? { charterBoard } : {}),
+    totalTicks: state.totalTicks + 1,
+  };
 
   const offlineReport: OfflineEarningsReport | undefined =
     elapsedMillis >= OFFLINE_WINDOW_THRESHOLD_MS
       ? {
           offlineMillis: elapsedMillis,
           simulatedMillis: elapsedMillis,
-          earnedItems,
+          earnedItems: workEarned,
           rationsConsumed: totalRationsConsumed,
           activeWorkersCount: calculateAssignedWorkers(cur),
           clockSource,
@@ -6355,22 +6292,12 @@ export function applyDevFinishTimers(
         nextB = { ...nextB, storedItems: stored, craftQueue: [], productionProgress: 0 };
       }
       if (nextB.livestock) {
-        const spec = LIVESTOCK_SPECS[nextB.livestock.species];
         nextB = {
           ...nextB,
           livestock: {
-            ...nextB.livestock,
-            breedCooldownRemainingSeconds: 0,
-            animals: nextB.livestock.animals.map((a) =>
-              a.stage === 'BABY'
-                ? {
-                    ...a,
-                    stage: 'ADULT' as const,
-                    cycleElapsedSeconds: 0,
-                    lifespanCyclesRemaining: spec.lifespanCycles,
-                  }
-                : a,
-            ),
+            species: nextB.livestock.species,
+            cycleSecondsElapsed: 0,
+            yieldCycleCounter: nextB.livestock.yieldCycleCounter,
           },
         };
       }

@@ -687,7 +687,6 @@ export function classifyCarryHoldStyle(item: StorableItemId): CarryHoldStyle {
     case 'STONE':
       return 'log_shoulder';
     case 'FLOUR':
-    case 'ANIMAL_FEED':
     case 'WOOL':
     case 'WHEAT':
       return 'sack';
@@ -837,16 +836,13 @@ function isBuildingWorkerPaused(
   const hasPlantedBeds =
     b.type === 'FARM_PLOT' && Boolean(b.cropBeds?.some((bed) => bed.seedId !== null));
   const pausedByHunger = false;
-  const livestockIdle =
-    isLivestockBuildingType(b.type) &&
-    ((b.livestock?.animals.length ?? 0) === 0 || (b.livestock?.troughFeed ?? 0) <= 0);
   const paused =
     !isBuildingOperational(b) ||
     (b.type === 'FARM_PLOT' && !hasPlantedBeds) ||
     (isRawProducerType(b.type) && isBuildingStorageFull(b)) ||
-    (isLivestockBuildingType(b.type) && (livestockIdle || isBuildingStorageFull(b))) ||
+    (isLivestockBuildingType(b.type) && isBuildingStorageFull(b)) ||
     (isWorkshopBuildingType(b.type) &&
-      ((b.craftQueue?.length ?? 0) === 0 || isBuildingStorageFull(b)));
+      ((b.craftQueue?.length ?? 0) === 0 && !b.standingRecipeId || isBuildingStorageFull(b)));
   return { paused, pausedByHunger };
 }
 
@@ -5876,7 +5872,7 @@ export class LiveVillagerSystem {
         continue;
       }
 
-      if (isLivestockBuildingType(b.type) && (b.livestock?.animals.length ?? 0) > 0) {
+      if (isLivestockBuildingType(b.type) && !b.isUnderConstruction) {
         const animals = this.callbacks.getSheepPositionsForPasture?.(b.id);
         if (animals && animals.length > 0) {
           for (let k = 0; k < animals.length; k += 1) {
