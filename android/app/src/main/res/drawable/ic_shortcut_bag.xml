@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Circular warm dark-slate badge -->
+    <path
+        android:fillColor="#1E2723"
+        android:pathData="M24,2 A22,22 0 1,0 24,46 A22,22 0 1,0 24,2 Z" />
+    <!-- Subtle inner gold hairline rim -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#38D9B66B"
+        android:strokeWidth="1.2"
+        android:pathData="M24,3.4 A20.6,20.6 0 1,0 24,44.6 A20.6,20.6 0 1,0 24,3.4 Z" />
+    <!-- Satchel gathered top ruffle -->
+    <path
+        android:fillColor="#D9B66B"
+        android:pathData="M18.5,13.2 L29.5,13.2 L27.6,17.2 L20.4,17.2 Z" />
+    <!-- Cinched satchel pouch body -->
+    <path
+        android:fillColor="#D9B66B"
+        android:pathData="M20.0,19.0 L28.0,19.0 C31.6,19.4 34.0,21.9 34.7,25.5 L35.2,29.6 C35.6,32.8 33.2,35.4 30.0,35.4 L18.0,35.4 C14.8,35.4 12.4,32.8 12.8,29.6 L13.3,25.5 C14.0,21.9 16.4,19.4 20.0,19.0 Z" />
+    <!-- Cinch cord tie detail -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#D9B66B"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round"
+        android:pathData="M18.5,18.1 L29.5,18.1" />
+    <!-- Subtle pocket stitch accent -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#1E2723"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round"
+        android:pathData="M19.5,24.8 L28.5,24.8" />
+</vector>

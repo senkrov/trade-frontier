@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Circular warm dark-slate badge -->
+    <path
+        android:fillColor="#1E2723"
+        android:pathData="M24,2 A22,22 0 1,0 24,46 A22,22 0 1,0 24,2 Z" />
+    <!-- Subtle inner gold hairline rim -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#38D9B66B"
+        android:strokeWidth="1.2"
+        android:pathData="M24,3.4 A20.6,20.6 0 1,0 24,44.6 A20.6,20.6 0 1,0 24,3.4 Z" />
+    <!-- Covered wagon canopy dome -->
+    <path
+        android:fillColor="#D9B66B"
+        android:pathData="M14.5,23.2 C14.5,16.4 18.4,13.6 24.5,13.6 C30.6,13.6 34.5,16.4 34.5,23.2 Z" />
+    <!-- Canopy rib accents -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#1E2723"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round"
+        android:pathData="M20.5,14.5 L20.5,23.2 M28.5,14.5 L28.5,23.2" />
+    <!-- Wagon wooden bed -->
+    <path
+        android:fillColor="#D9B66B"
+        android:pathData="M13.5,24.4 L35.5,24.4 L35.5,28.8 L13.5,28.8 Z" />
+    <!-- Pull shaft -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#D9B66B"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round"
+        android:pathData="M10.5,26.6 L13.5,26.6" />
+    <!-- Left wheel -->
+    <path
+        android:fillColor="#1E2723"
+        android:strokeColor="#D9B66B"
+        android:strokeWidth="2.2"
+        android:pathData="M18.5,28.2 A3.2,3.2 0 1,0 18.5,34.6 A3.2,3.2 0 1,0 18.5,28.2 Z" />
+    <path
+        android:fillColor="#D9B66B"
+        android:pathData="M18.5,30.4 A1,1 0 1,0 18.5,32.4 A1,1 0 1,0 18.5,30.4 Z" />
+    <!-- Right wheel -->
+    <path
+        android:fillColor="#1E2723"
+        android:strokeColor="#D9B66B"
+        android:strokeWidth="2.2"
+        android:pathData="M30.5,28.2 A3.2,3.2 0 1,0 30.5,34.6 A3.2,3.2 0 1,0 30.5,28.2 Z" />
+    <path
+        android:fillColor="#D9B66B"
+        android:pathData="M30.5,30.4 A1,1 0 1,0 30.5,32.4 A1,1 0 1,0 30.5,30.4 Z" />
+</vector>

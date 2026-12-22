@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Minimal fallback crest matching the raster Trade Frontier keep -->
+    <path
+        android:fillColor="#5DA649"
+        android:pathData="M54,60 L78,70 L54,80 L30,70 Z" />
+    <path
+        android:fillColor="#F0E2C8"
+        android:pathData="M38,48 L54,55 L54,70 L38,63 Z" />
+    <path
+        android:fillColor="#D8C4A0"
+        android:pathData="M70,48 L54,55 L54,70 L70,63 Z" />
+    <path
+        android:fillColor="#2E74B5"
+        android:pathData="M54,30 L74,47 L54,56 L34,47 Z" />
+    <path
+        android:fillColor="#D14B3C"
+        android:pathData="M54,22 L64,25 L54,29 Z" />
+</vector>

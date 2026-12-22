@@ -1,0 +1,51 @@
+# Node / Web / Vitest
+node_modules/
+dist/
+coverage/
+.vitest/
+*.tsbuildinfo
+
+# Capacitor synced web assets (regenerated via `npm run cap:sync`)
+android/app/src/main/assets/public/
+android/app/src/main/assets/capacitor.config.json
+android/app/src/main/assets/capacitor.plugins.json
+
+# Gradle / Android build outputs
+.gradle/
+build/
+**/build/
+*.apk
+*.aab
+.kotlin/
+.cxx/
+.externalNativeBuild/
+captures/
+
+# Local config / secrets
+local.properties
+android/local.properties
+*.jks
+*.keystore
+keystore.properties
+signing.properties
+.env
+.env.*
+.dev.vars
+.dev.vars.*
+.wrangler/
+
+# IDE / OS
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+npm-debug.log*
+
+# Untracked local reference media, Python bytecode & temporary QA renders
+reference/
+.tmp/
+__pycache__/
+*.pyc

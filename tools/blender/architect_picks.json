@@ -1,0 +1,236 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-18T00:59:06.246Z",
+  "buildings": {
+    "cottage": {
+      "1": "b",
+      "2": "c",
+      "3": "a",
+      "4": "a",
+      "5": "b",
+      "6": "b",
+      "7": "c",
+      "8": "a",
+      "9": "c",
+      "10": "a"
+    },
+    "town_hall": {
+      "1": "c",
+      "2": "c",
+      "3": "c",
+      "4": "c",
+      "5": "c",
+      "6": "c",
+      "7": "c",
+      "8": "c",
+      "9": "c",
+      "10": "c"
+    },
+    "bakery": {
+      "1": "a",
+      "2": "a",
+      "3": "a",
+      "4": "a",
+      "5": "a",
+      "6": "a",
+      "7": "a",
+      "8": "a",
+      "9": "a",
+      "10": "a"
+    },
+    "windmill": {
+      "1": "c",
+      "2": "c",
+      "3": "c",
+      "4": "c",
+      "5": "c",
+      "6": "c",
+      "7": "c",
+      "8": "c",
+      "9": "c",
+      "10": "c"
+    },
+    "sawmill": {
+      "1": "a",
+      "2": "a",
+      "3": "a",
+      "4": "a",
+      "5": "a",
+      "6": "a",
+      "7": "a",
+      "8": "a",
+      "9": "a",
+      "10": "a"
+    },
+    "farm_plot": {
+      "1": "a",
+      "2": "a",
+      "3": "a",
+      "4": "a",
+      "5": "a",
+      "6": "a",
+      "7": "a",
+      "8": "a",
+      "9": "a",
+      "10": "a"
+    },
+    "logging_camp": {
+      "1": "c",
+      "2": "c",
+      "3": "c",
+      "4": "c",
+      "5": "c",
+      "6": "c",
+      "7": "c",
+      "8": "c",
+      "9": "c",
+      "10": "c"
+    },
+    "stone_quarry": {
+      "1": "a",
+      "2": "a",
+      "3": "a",
+      "4": "a",
+      "5": "a",
+      "6": "a",
+      "7": "a",
+      "8": "a",
+      "9": "a",
+      "10": "a"
+    },
+    "stonemason": {
+      "1": "c",
+      "2": "c",
+      "3": "c",
+      "4": "c",
+      "5": "c",
+      "6": "c",
+      "7": "c",
+      "8": "c",
+      "9": "c",
+      "10": "c"
+    }
+  },
+  "assemblies": {
+    "wood_fence": "before_v112",
+    "stone_wall": "a",
+    "trimmed_hedge": "before_v112",
+    "path_tiles": "before_v112"
+  },
+  "summary": {
+    "pickedBuildingLevels": 90,
+    "totalBuildingLevels": 90,
+    "pickedAssemblies": 4,
+    "totalAssemblies": 4
+  },
+  "resolvedAssetPaths": {
+    "logging_camp": {
+      "lv1": "/assets/candidates/wave3/logging_camp_lv1_c.glb",
+      "lv2": "/assets/candidates/wave3/logging_camp_lv2_c.glb",
+      "lv3": "/assets/candidates/wave3/logging_camp_lv3_c.glb",
+      "lv4": "/assets/candidates/wave3/logging_camp_lv4_c.glb",
+      "lv5": "/assets/candidates/wave3/logging_camp_lv5_c.glb",
+      "lv6": "/assets/candidates/wave3/logging_camp_lv6_c.glb",
+      "lv7": "/assets/candidates/wave3/logging_camp_lv7_c.glb",
+      "lv8": "/assets/candidates/wave3/logging_camp_lv8_c.glb",
+      "lv9": "/assets/candidates/wave3/logging_camp_lv9_c.glb",
+      "lv10": "/assets/candidates/wave3/logging_camp_lv10_c.glb"
+    },
+    "stone_quarry": {
+      "lv1": "/assets/candidates/wave3/stone_quarry_lv1_a.glb",
+      "lv2": "/assets/candidates/wave3/stone_quarry_lv2_a.glb",
+      "lv3": "/assets/candidates/wave3/stone_quarry_lv3_a.glb",
+      "lv4": "/assets/candidates/wave3/stone_quarry_lv4_a.glb",
+      "lv5": "/assets/candidates/wave3/stone_quarry_lv5_a.glb",
+      "lv6": "/assets/candidates/wave3/stone_quarry_lv6_a.glb",
+      "lv7": "/assets/candidates/wave3/stone_quarry_lv7_a.glb",
+      "lv8": "/assets/candidates/wave3/stone_quarry_lv8_a.glb",
+      "lv9": "/assets/candidates/wave3/stone_quarry_lv9_a.glb",
+      "lv10": "/assets/candidates/wave3/stone_quarry_lv10_a.glb"
+    },
+    "stonemason": {
+      "lv1": "/assets/candidates/wave3/stonemason_lv1_c.glb",
+      "lv2": "/assets/candidates/wave3/stonemason_lv2_c.glb",
+      "lv3": "/assets/candidates/wave3/stonemason_lv3_c.glb",
+      "lv4": "/assets/candidates/wave3/stonemason_lv4_c.glb",
+      "lv5": "/assets/candidates/wave3/stonemason_lv5_c.glb",
+      "lv6": "/assets/candidates/wave3/stonemason_lv6_c.glb",
+      "lv7": "/assets/candidates/wave3/stonemason_lv7_c.glb",
+      "lv8": "/assets/candidates/wave3/stonemason_lv8_c.glb",
+      "lv9": "/assets/candidates/wave3/stonemason_lv9_c.glb",
+      "lv10": "/assets/candidates/wave3/stonemason_lv10_c.glb"
+    },
+    "windmill": {
+      "lv1": "/assets/candidates/wave2/windmill_lv1_c.glb",
+      "lv2": "/assets/candidates/wave2/windmill_lv2_c.glb",
+      "lv3": "/assets/candidates/wave2/windmill_lv3_c.glb",
+      "lv4": "/assets/candidates/wave2/windmill_lv4_c.glb",
+      "lv5": "/assets/candidates/wave2/windmill_lv5_c.glb",
+      "lv6": "/assets/candidates/wave2/windmill_lv6_c.glb",
+      "lv7": "/assets/candidates/wave2/windmill_lv7_c.glb",
+      "lv8": "/assets/candidates/wave2/windmill_lv8_c.glb",
+      "lv9": "/assets/candidates/wave2/windmill_lv9_c.glb",
+      "lv10": "/assets/candidates/wave2/windmill_lv10_c.glb"
+    },
+    "sawmill": {
+      "lv1": "/assets/candidates/wave2/sawmill_lv1_a.glb",
+      "lv2": "/assets/candidates/wave2/sawmill_lv2_a.glb",
+      "lv3": "/assets/candidates/wave2/sawmill_lv3_a.glb",
+      "lv4": "/assets/candidates/wave2/sawmill_lv4_a.glb",
+      "lv5": "/assets/candidates/wave2/sawmill_lv5_a.glb",
+      "lv6": "/assets/candidates/wave2/sawmill_lv6_a.glb",
+      "lv7": "/assets/candidates/wave2/sawmill_lv7_a.glb",
+      "lv8": "/assets/candidates/wave2/sawmill_lv8_a.glb",
+      "lv9": "/assets/candidates/wave2/sawmill_lv9_a.glb",
+      "lv10": "/assets/candidates/wave2/sawmill_lv10_a.glb"
+    },
+    "farm_plot": {
+      "lv1": "/assets/candidates/wave2/farm_plot_lv1_a.glb",
+      "lv2": "/assets/candidates/wave2/farm_plot_lv2_a.glb",
+      "lv3": "/assets/candidates/wave2/farm_plot_lv3_a.glb",
+      "lv4": "/assets/candidates/wave2/farm_plot_lv4_a.glb",
+      "lv5": "/assets/candidates/wave2/farm_plot_lv5_a.glb",
+      "lv6": "/assets/candidates/wave2/farm_plot_lv6_a.glb",
+      "lv7": "/assets/candidates/wave2/farm_plot_lv7_a.glb",
+      "lv8": "/assets/candidates/wave2/farm_plot_lv8_a.glb",
+      "lv9": "/assets/candidates/wave2/farm_plot_lv9_a.glb",
+      "lv10": "/assets/candidates/wave2/farm_plot_lv10_a.glb"
+    },
+    "cottage": {
+      "lv1": "/assets/candidates/wave1/cottage_lv1_b.glb",
+      "lv2": "/assets/candidates/wave1/cottage_lv2_c.glb",
+      "lv3": "/assets/candidates/wave1/cottage_lv3_a.glb",
+      "lv4": "/assets/candidates/wave1/cottage_lv4_a.glb",
+      "lv5": "/assets/candidates/wave1/cottage_lv5_b.glb",
+      "lv6": "/assets/candidates/wave1/cottage_lv6_b.glb",
+      "lv7": "/assets/candidates/wave1/cottage_lv7_c.glb",
+      "lv8": "/assets/candidates/wave1/cottage_lv8_a.glb",
+      "lv9": "/assets/candidates/wave1/cottage_lv9_c.glb",
+      "lv10": "/assets/candidates/wave1/cottage_lv10_a.glb"
+    },
+    "town_hall": {
+      "lv1": "/assets/candidates/wave1/town_hall_lv1_c.glb",
+      "lv2": "/assets/candidates/wave1/town_hall_lv2_c.glb",
+      "lv3": "/assets/candidates/wave1/town_hall_lv3_c.glb",
+      "lv4": "/assets/candidates/wave1/town_hall_lv4_c.glb",
+      "lv5": "/assets/candidates/wave1/town_hall_lv5_c.glb",
+      "lv6": "/assets/candidates/wave1/town_hall_lv6_c.glb",
+      "lv7": "/assets/candidates/wave1/town_hall_lv7_c.glb",
+      "lv8": "/assets/candidates/wave1/town_hall_lv8_c.glb",
+      "lv9": "/assets/candidates/wave1/town_hall_lv9_c.glb",
+      "lv10": "/assets/candidates/wave1/town_hall_lv10_c.glb"
+    },
+    "bakery": {
+      "lv1": "/assets/candidates/wave1/bakery_lv1_a.glb",
+      "lv2": "/assets/candidates/wave1/bakery_lv2_a.glb",
+      "lv3": "/assets/candidates/wave1/bakery_lv3_a.glb",
+      "lv4": "/assets/candidates/wave1/bakery_lv4_a.glb",
+      "lv5": "/assets/candidates/wave1/bakery_lv5_a.glb",
+      "lv6": "/assets/candidates/wave1/bakery_lv6_a.glb",
+      "lv7": "/assets/candidates/wave1/bakery_lv7_a.glb",
+      "lv8": "/assets/candidates/wave1/bakery_lv8_a.glb",
+      "lv9": "/assets/candidates/wave1/bakery_lv9_a.glb",
+      "lv10": "/assets/candidates/wave1/bakery_lv10_a.glb"
+    }
+  }
+}

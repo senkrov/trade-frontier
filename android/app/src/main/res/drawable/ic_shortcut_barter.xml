@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Circular warm dark-slate badge -->
+    <path
+        android:fillColor="#1E2723"
+        android:pathData="M24,2 A22,22 0 1,0 24,46 A22,22 0 1,0 24,2 Z" />
+    <!-- Subtle inner gold hairline rim -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#38D9B66B"
+        android:strokeWidth="1.2"
+        android:pathData="M24,3.4 A20.6,20.6 0 1,0 24,44.6 A20.6,20.6 0 1,0 24,3.4 Z" />
+    <!-- Top exchange arrow pointing right -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#D9B66B"
+        android:strokeWidth="2.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M13.5,19 L34.5,19 M29.5,14.2 L34.5,19 L29.5,23.8" />
+    <!-- Bottom exchange arrow pointing left -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#D9B66B"
+        android:strokeWidth="2.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M34.5,29 L13.5,29 M18.5,24.2 L13.5,29 L18.5,33.8" />
+</vector>

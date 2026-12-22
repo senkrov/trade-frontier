@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 13+ / Samsung One UI themed monochrome silhouette of the Trade Frontier Town Hall on its floating island -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Spire pennant flag -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M53.2,24.5 L54.8,24.5 L54.8,33.5 L53.2,33.5 Z M54.8,25.2 L64.5,27.2 L61.6,29.0 L64.5,30.8 L54.8,31.2 Z" />
+    <!-- Belfry spire roof -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M54,32.5 L60.5,40.5 L47.5,40.5 Z" />
+    <!-- Town Hall main pitched roof & body with arched doorway and warm windows knocked out -->
+    <path
+        android:fillColor="#000000"
+        android:fillType="evenOdd"
+        android:pathData="M54,39.5 L76.5,51.2 L74.2,54.2 L71.5,52.8 L71.5,67.5 L36.5,67.5 L36.5,52.8 L33.8,54.2 L31.5,51.2 Z M49.6,57.5 C49.6,55.1 51.6,53.2 54,53.2 C56.4,53.2 58.4,55.1 58.4,57.5 L58.4,67.5 L49.6,67.5 Z M41.2,54.8 L45.8,54.8 L45.8,59.8 L41.2,59.8 Z M62.2,54.8 L66.8,54.8 L66.8,59.8 L62.2,59.8 Z" />
+    <!-- Floating isometric meadow & cut-earth island diamond base -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M26.5,69.5 L81.5,69.5 L54,83.5 Z" />
+</vector>

@@ -1,0 +1,16 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Trade Frontier</string>
+    <string name="title_activity_main">Trade Frontier</string>
+    <string name="package_name">com.senkrov.tradefrontier</string>
+    <string name="custom_url_scheme">com.senkrov.tradefrontier</string>
+    <string name="asset_statements" translatable="false">[{
+      \"include\": \"https://tf.senkrov.com/.well-known/assetlinks.json\"
+    }]</string>
+    <string name="shortcut_barter_short">Barter</string>
+    <string name="shortcut_barter_long">Mayors &amp; Barter</string>
+    <string name="shortcut_cart_short">Cart</string>
+    <string name="shortcut_cart_long">Traveling Cart</string>
+    <string name="shortcut_bag_short">Bag</string>
+    <string name="shortcut_bag_long">Inventory &amp; Pantry</string>
+</resources>

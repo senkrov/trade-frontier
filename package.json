@@ -1,0 +1,33 @@
+{
+  "name": "trade-frontier",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Ground-up 3D isometric town-builder remake inspired by Trade Nations",
+  "scripts": {
+    "dev": "node ./node_modules/vite/bin/vite.js --host",
+    "typecheck": "node ./node_modules/typescript/bin/tsc --noEmit && node ./node_modules/typescript/bin/tsc -p worker/tsconfig.json --noEmit",
+    "check:fast": "node tools/fast_check.mjs",
+    "build": "npm run typecheck && node ./node_modules/vite/bin/vite.js build",
+    "preview": "node ./node_modules/vite/bin/vite.js preview --host",
+    "test": "node ./node_modules/vitest/vitest.mjs run",
+    "test:watch": "node ./node_modules/vitest/vitest.mjs",
+    "cap:sync": "npm run build && node ./node_modules/@capacitor/cli/bin/capacitor sync android"
+  },
+  "dependencies": {
+    "@capacitor/core": "^7.4.3",
+    "three": "^0.175.0"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^7.4.3",
+    "@capacitor/cli": "^7.4.3",
+    "@cloudflare/workers-types": "^5.20261201.1",
+    "@types/sql.js": "^1.16.1",
+    "@types/three": "^0.175.0",
+    "sql.js": "^1.17.0",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.6",
+    "vitest": "^3.1.1",
+    "wrangler": "4.171.0"
+  }
+}

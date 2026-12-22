@@ -1,0 +1,25 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls",
+      "delegate_permission/common.get_login_creds"
+    ],
+    "target": {
+      "namespace": "web",
+      "site": "https://tf.senkrov.com"
+    }
+  },
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls",
+      "delegate_permission/common.get_login_creds"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.senkrov.tradefrontier",
+      "sha256_cert_fingerprints": [
+        "7E:B9:2D:31:B5:F4:17:FA:AC:9A:C6:AD:A0:71:E9:26:D1:D8:8E:ED:D8:88:63:09:5C:05:D3:4F:8F:A9:E2:E9"
+      ]
+    }
+  }
+]
