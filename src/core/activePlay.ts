@@ -57,6 +57,7 @@ import {
   isValidSeedItemId,
   isValidStorableItemId,
   maxAddableToRpgInventory,
+  rpgInventoryStackSizeFor,
   subtractItemBag,
   type ItemBag,
   type SeedItemId,
@@ -2032,8 +2033,6 @@ export function executeCharterOrder(
   const rewardParts: string[] = [];
 
   if (order.reward.items) {
-    const matCaps = undefined;
-    void matCaps;
     const slotCap = calculateRpgInventorySlotCap(state);
     for (const [k, rawQty] of Object.entries(order.reward.items)) {
       if (!isValidStorableItemId(k) || !rawQty || rawQty <= 0) continue;
@@ -2051,9 +2050,10 @@ export function executeCharterOrder(
           { explicitSlotCap: slotCap },
         );
         if (room < qty) {
+          const stackSize = rpgInventoryStackSizeFor({ kind: 'item', itemId: k });
           return fail(
             'STORAGE_FULL',
-            `Free ${Math.ceil((qty - room) / 50)} RPG Bag slot(s) to claim ${qty}× ${def.displayName}.`,
+            `Free ${Math.ceil((qty - room) / stackSize)} RPG Bag slot(s) to claim ${qty}× ${def.displayName}.`,
           );
         }
         nextInventory = addItemToBagUnclamped(nextInventory, k, qty);

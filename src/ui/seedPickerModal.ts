@@ -1,9 +1,7 @@
 import {
   ITEM_DEFINITIONS,
   SEED_DEFINITIONS,
-  buildRpgInventorySlots,
   calculateAvailableWorkers,
-  calculateRpgInventorySlotCap,
   expandFarmBedsForLevel,
   farmMaxWaterForLevel,
   farmPlotYieldPerBedForLevel,
@@ -11,7 +9,7 @@ import {
   getBuildingById,
   getSeedCount,
   getTownHallLevel,
-  isSeedUnlockedForTownHall,
+  getUnlockedOwnedSeeds,
   seedWaterCost,
   type SeedItemId,
   type TownState,
@@ -221,23 +219,8 @@ export class SeedPickerModal {
       this.metaEl.innerHTML = `${waterBadgeHtml}`;
     }
 
-    // Pull seed stacks directly from the player's RPG Inventory slots (deduped by seedId with total owned quantity)
-    const rpgSeedSlots = buildRpgInventorySlots(
-      state.seedPouch,
-      state.inventory,
-      thLv,
-      calculateRpgInventorySlotCap(state),
-    ).filter(
-      (s): s is Extract<typeof s, { readonly kind: 'seed' }> =>
-        s.kind === 'seed' && isSeedUnlockedForTownHall(s.seedId, thLv),
-    );
-
-    const uniqueSeeds: SeedItemId[] = [];
-    for (const slot of rpgSeedSlots) {
-      if (!uniqueSeeds.includes(slot.seedId)) {
-        uniqueSeeds.push(slot.seedId);
-      }
-    }
+    // Pull unlocked owned seeds directly from the decoupled Seed Pouch (`0` RPG Bag slots)
+    const uniqueSeeds = getUnlockedOwnedSeeds(state.seedPouch, thLv);
 
     let html = '';
     if (!hasFarmer) {
@@ -271,7 +254,7 @@ export class SeedPickerModal {
       html += `
         <div class="seed-picker-empty">
           <span class="rpg-empty-ico">${icon('seed')}</span>
-          <strong class="rpg-empty-title">No Seeds in Inventory</strong>
+          <strong class="rpg-empty-title">No Seeds in Seed Pouch</strong>
           <p class="rpg-empty-sub">Trade surplus resources at the daily Seed Wagon or tap Wild Grain Pouches around your meadow.</p>
           ${cartBtn}
         </div>
@@ -282,7 +265,6 @@ export class SeedPickerModal {
           const sDef = SEED_DEFINITIONS[seedId];
           const cDef = ITEM_DEFINITIONS[sDef.cropId];
           const totalOwned = getSeedCount(state.seedPouch, seedId);
-          const slotChunks = rpgSeedSlots.filter((s) => s.seedId === seedId).length;
           const yieldQty = farmPlotYieldPerBedForLevel(b.level, seedId);
           const cost = seedWaterCost(seedId);
           const maxByWater = Math.floor(waterCur / Math.max(1, cost));
@@ -290,7 +272,6 @@ export class SeedPickerModal {
             ? Math.min(emptyCount, totalOwned, maxByWater)
             : 1;
           const lowWater = hasFarmer && waterCur < cost;
-          const slotNote = slotChunks > 1 ? ` · ${slotChunks} slots` : '';
           const ctaLabel = lowWater
             ? 'Low Water'
             : this.plantAllEmpty && plantCount > 1
@@ -305,7 +286,7 @@ export class SeedPickerModal {
               </span>
               <span class="seed-picker-info">
                 <strong class="seed-picker-name">${esc(sDef.displayName)}</strong>
-                <span class="seed-picker-sub">+${fmtNum(yieldQty)} ${esc(cDef.displayName)} · ${formatDurationCompact(sDef.growSeconds)} · <span class="seed-water-cost ${lowWater ? 'is-short' : ''}">${icon('water')}${cost} Water</span>${slotNote}</span>
+                <span class="seed-picker-sub">+${fmtNum(yieldQty)} ${esc(cDef.displayName)} · ${formatDurationCompact(sDef.growSeconds)} · <span class="seed-water-cost ${lowWater ? 'is-short' : ''}">${icon('water')}${cost} Water</span></span>
               </span>
               <span class="seed-picker-cta">${ctaLabel}</span>
             </button>

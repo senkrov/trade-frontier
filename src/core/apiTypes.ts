@@ -30,7 +30,7 @@ export interface ApiErrorResponse {
   readonly message: string;
 }
 
-export const TRADE_FRONTIER_VERSION = '1.1.0';
+export const TRADE_FRONTIER_VERSION = '1.1.1';
 
 /** Mayor name granted access to the in-game Dev fast-track menu & endpoints. */
 export const DEV_MAYOR_NAME = 'Nev';

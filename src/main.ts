@@ -49,7 +49,6 @@ import {
   executeCharterOrder,
   executeMerchantTrade,
   expandFarmBedsForLevel,
-  farmMaxWaterForLevel,
   fillActiveProducersDev,
   findNearbyValidPlacement,
   fishPond,
@@ -89,7 +88,7 @@ import {
   refreshTravelingMerchantDev,
   removeTileItem,
   requestableItemDisplayName,
-  seedWaterCost,
+  resolveActiveSeedForFarmPlot,
   setFarmAutoReplant,
   setTownHallLevelDev,
   setWorkshopStandingOrder,
@@ -1415,6 +1414,19 @@ async function bootstrap(): Promise<void> {
     const b = getBuildingById(state, target.buildingId);
     if (!b) return;
 
+    if (b.type === 'FARM_PLOT') {
+      const hasReadyBed = (b.cropBeds ?? []).some(
+        (bed) => bed.seedId !== null && bed.totalSeconds > 0 && bed.elapsedSeconds + 1e-7 >= bed.totalSeconds,
+      );
+      if (hasReadyBed) {
+        const ok = dispatchTownAction({ type: 'HARVEST_ALL_FARM_BEDS', row: b.row, col: b.col });
+        if (ok) {
+          renderer.triggerBuildingCollectPulse(b.id, target.resourceType);
+        }
+        return;
+      }
+    }
+
     const entries = Object.entries(b.storedItems)
       .filter(([k, v]) => isValidStorableItemId(k) && typeof v === 'number' && v > 0)
       .map(([k, v]) => ({
@@ -1914,10 +1926,47 @@ async function bootstrap(): Promise<void> {
     onFinishPathMode: () => clearPlacementModes(),
     onCollectBubble: (target) => handleCollectBubble(target),
     onAssignWorkerBubble: (target) => handleAssignWorkerBubble(target),
-    onPlantBubble: (target: PlantBubbleTarget) => {
+    onPlantBubble: (target: PlantBubbleTarget, pointerType?: string) => {
       if (visitingSnapshot || !sync.isOnlineMode || placementPreview || activePathType) return;
       const b = getBuildingById(state, target.buildingId);
       if (!b || b.type !== 'FARM_PLOT' || b.assignedWorkers <= 0) return;
+
+      const isMobileOrTouch =
+        pointerType === 'touch' ||
+        Boolean(window.matchMedia?.('(pointer: coarse)').matches) ||
+        !inspector.isDesktopFloatingMode();
+
+      if (isMobileOrTouch) {
+        clearPlacementModes();
+        clearHoverFeedback();
+        hideAllSecondaryModals();
+        hud.closeFoodPopover();
+        const thLv = getTownHallLevel(state);
+        const preferredSeed = inspector.getSelectedSeedForFarm(b.id);
+        const seedId = resolveActiveSeedForFarmPlot(
+          state.seedPouch,
+          thLv,
+          b.cropBeds,
+          preferredSeed,
+        );
+        if (!seedId) {
+          audio.playSfx('ui_error');
+          hud.showToast('No seeds in Seed Pouch — visit the Seed Wagon!', 'warn');
+          if (state.travelingMerchant) openTravelingCart();
+          return;
+        }
+        const ok = dispatchTownAction({
+          type: 'PLANT_ALL_FARM_BEDS',
+          row: b.row,
+          col: b.col,
+          seedId,
+        });
+        if (ok) {
+          renderer.triggerBuildingCollectPulse(b.id, SEED_DEFINITIONS[seedId].cropId);
+        }
+        return;
+      }
+
       clearPlacementModes();
       clearSelection();
       clearHoverFeedback();
@@ -2630,53 +2679,11 @@ async function bootstrap(): Promise<void> {
     }
   }
 
-  function plantAllEmptyBedsForPlot(row: number, col: number, seedId: SeedItemId): number {
-    if (visitingSnapshot || !sync.isOnlineMode) return 0;
-    const b = getTileAt(state, row, col)?.building;
-    if (!b || b.type !== 'FARM_PLOT') return 0;
-    const beds = expandFarmBedsForLevel(b.cropBeds, b.level);
-    const emptyIndices = beds.filter((bed) => !bed.seedId).map((bed) => bed.bedIndex);
-    const available = getSeedCount(state.seedPouch, seedId);
-    const count = Math.min(emptyIndices.length, available);
-    if (count <= 0) return 0;
-    const waterNeeded = seedWaterCost(seedId);
-    let planted = 0;
-    for (let i = 0; i < count; i += 1) {
-      const farmNow = getTileAt(state, row, col)?.building;
-      if (!farmNow || farmNow.type !== 'FARM_PLOT') break;
-      const waterMax = farmMaxWaterForLevel(farmNow.level);
-      const waterCur = Math.min(waterMax, farmNow.waterCurrent ?? waterMax);
-      if (waterCur < waterNeeded) {
-        if (planted === 0) {
-          dispatchTownAction({
-            type: 'PLANT_FARM_BED',
-            row,
-            col,
-            bedIndex: emptyIndices[i]!,
-            seedId,
-          });
-        }
-        break;
-      }
-      const ok = dispatchTownAction(
-        { type: 'PLANT_FARM_BED', row, col, bedIndex: emptyIndices[i]!, seedId },
-        { silentSuccessToast: true },
-      );
-      if (ok) planted += 1;
-      else break;
-    }
-    if (planted > 0) {
-      const cropName = ITEM_DEFINITIONS[SEED_DEFINITIONS[seedId].cropId].displayName;
-      hud.showToast(`Planted ${cropName} in ${planted} bed${planted === 1 ? '' : 's'}!`, 'success');
-    }
-    return planted;
-  }
-
   const seedPickerModal = new SeedPickerModal({
     getState: () => state,
     onSelectSeed: (row, col, bedIndex, seedId, plantAllEmpty) => {
       const plantedOk = plantAllEmpty
-        ? plantAllEmptyBedsForPlot(row, col, seedId) > 0
+        ? dispatchTownAction({ type: 'PLANT_ALL_FARM_BEDS', row, col, seedId })
         : dispatchTownAction({ type: 'PLANT_FARM_BED', row, col, bedIndex, seedId });
       if (!plantedOk) return false;
       maybeAutoExitFarmPlotAfterPlanting(row, col);

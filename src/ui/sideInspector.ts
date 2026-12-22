@@ -1,6 +1,5 @@
 import {
   ALL_CORE_MATERIAL_IDS,
-  ALL_SEED_IDS,
   BUILDING_DEFINITIONS,
   CHARTER_UNLOCK_TH_LEVEL,
   FARM_WATER_BUCKET_AMOUNT,
@@ -57,6 +56,7 @@ import {
   getSeedCount,
   getTileAt,
   getTownHallLevel,
+  getUnlockedOwnedSeeds,
   herdCountForPenLevel,
   hungerProductionMultiplier,
   initialConstructionSecondsFor,
@@ -69,7 +69,6 @@ import {
   isRawProducerType,
   isRpgInventoryFoodItem,
   isRpgInventoryItem,
-  isSeedUnlockedForTownHall,
   isStorageBuildingType,
   isWorkshopBuildingType,
   maxAddableToRpgInventory,
@@ -77,6 +76,7 @@ import {
   merchantRemainingDaylightSeconds,
   nextBuildingCapUnlock,
   primaryYieldPerCycleForLevel,
+  resolveActiveSeedForFarmPlot,
   rimOutputPerCycleForLevel,
   rimProductionCycleSeconds,
   rpgInventorySlotCapForTownHall,
@@ -238,6 +238,7 @@ export class SideInspector {
   private demolishArmedId: string | null = null;
   private cancelActiveCraftArmedKey: string | null = null;
   private uprootArmedKey: string | null = null;
+  private selectedSeedByFarmId = new Map<string, SeedItemId>();
   private lastSkipPageAtMs = 0;
   private swapTimer: ReturnType<typeof setTimeout> | null = null;
   private pending: {
@@ -407,6 +408,17 @@ export class SideInspector {
       return false;
     }
     return window.matchMedia('(min-width: 961px) and (min-height: 540px)').matches;
+  }
+
+  public isMobileTouchFarmMode(): boolean {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return false;
+    }
+    return window.matchMedia('(pointer: coarse)').matches || !this.isDesktopFloatingMode();
+  }
+
+  public getSelectedSeedForFarm(buildingId: string): SeedItemId | null {
+    return this.selectedSeedByFarmId.get(buildingId) ?? null;
   }
 
   public get occludedRightEdge(): number {
@@ -697,6 +709,14 @@ export class SideInspector {
     const act = actBtn.dataset.act;
 
     switch (act) {
+      case 'select-farm-seed': {
+        const seedId = actBtn.dataset.seed as SeedItemId | undefined;
+        if (seedId && this.ctx.id) {
+          this.selectedSeedByFarmId.set(this.ctx.id, seedId);
+          this.rerenderCurrent();
+        }
+        return;
+      }
       case 'open-seed-picker': {
         this.uprootArmedKey = null;
         const bedIndex = Number(actBtn.dataset.bed);
@@ -804,6 +824,7 @@ export class SideInspector {
         const bedIndex = Number(actBtn.dataset.bed);
         const seedId = actBtn.dataset.seed as SeedItemId | undefined;
         if (Number.isInteger(bedIndex) && seedId) {
+          this.selectedSeedByFarmId.set(this.ctx.id, seedId);
           this.callbacks.onPlantFarmBed(this.ctx.row, this.ctx.col, bedIndex, seedId);
         }
         return;
@@ -1794,32 +1815,44 @@ export class SideInspector {
     }
 
     const thLv = getTownHallLevel(state);
-    const ownedSeeds = ALL_SEED_IDS.filter(
-      (sid) => isSeedUnlockedForTownHall(sid, thLv) && getSeedCount(state.seedPouch, sid) > 0,
+    const ownedSeeds = getUnlockedOwnedSeeds(state.seedPouch, thLv);
+    const selectedSeed = resolveActiveSeedForFarmPlot(
+      state.seedPouch,
+      thLv,
+      beds,
+      this.selectedSeedByFarmId.get(b.id) ?? null,
     );
+    if (selectedSeed) {
+      this.selectedSeedByFarmId.set(b.id, selectedSeed);
+    } else {
+      this.selectedSeedByFarmId.delete(b.id);
+    }
+    const mobileTouchMode = this.isMobileTouchFarmMode();
+
     const seedsHtml =
       ownedSeeds.length > 0
-        ? `<div class="insp-farm-seeds-row ui-no-scrollbar scroll-fade-x">${ownedSeeds
+        ? `<div class="insp-farm-seeds-row ui-no-scrollbar scroll-fade-x" role="group" aria-label="Select seed">${ownedSeeds
             .map((sid) => {
               const sDef = SEED_DEFINITIONS[sid];
+              const cDef = ITEM_DEFINITIONS[sDef.cropId];
               const qty = getSeedCount(state.seedPouch, sid);
-              return `<span class="insp-farm-seed-token" title="${esc(sDef.displayName)}: ${fmtNum(qty)}">${icon(itemIconFor(sDef.cropId))}<strong>${fmtNum(qty)}</strong></span>`;
+              const isSelected = sid === selectedSeed;
+              return `<button type="button" class="insp-farm-seed-token is-selectable ${isSelected ? 'is-selected' : ''}" data-act="select-farm-seed" data-seed="${sid}" aria-pressed="${isSelected}" title="Select ${esc(cDef.displayName)} (${fmtNum(qty)} in Seed Pouch)">${icon(itemIconFor(sDef.cropId))}<strong>${fmtNum(qty)}</strong></button>`;
             })
             .join('')}</div>`
-        : `<span class="insp-farm-seeds-empty">No seeds — visit Seed Wagon</span>`;
+        : state.travelingMerchant
+          ? `<button type="button" class="insp-btn insp-btn-ghost insp-xs-btn" data-act="open-cart">${icon('cart')}Seed Wagon</button>`
+          : `<span class="insp-farm-seeds-empty">No seeds in Seed Pouch</span>`;
 
     const emptyCount = beds.filter((bed) => bed.seedId === null).length;
     const readyCount = beds.filter(
       (bed) => bed.seedId !== null && bed.totalSeconds > 0 && bed.elapsedSeconds + 1e-7 >= bed.totalSeconds,
     ).length;
     const hasCrateItems = buildingStoredUnits(b) > 0 || Object.keys(b.storedSeeds ?? {}).length > 0;
-    const defaultBulkSeed =
-      beds.find((bed) => bed.lastSeedId && getSeedCount(state.seedPouch, bed.lastSeedId) > 0)
-        ?.lastSeedId ?? ownedSeeds[0] ?? null;
     const autoReplantOn = Boolean(b.autoReplant);
     const farmToolsHtml = `
       <div class="insp-care-actions" style="margin-bottom:6px;gap:4px;flex-wrap:wrap;">
-        <button type="button" class="insp-btn insp-btn-primary insp-xs-btn" data-act="plant-all-empty" data-seed="${defaultBulkSeed ?? ''}" ${!hasFarmer || emptyCount === 0 || !defaultBulkSeed ? 'disabled' : ''}>Plant All${defaultBulkSeed ? ` (${esc(ITEM_DEFINITIONS[SEED_DEFINITIONS[defaultBulkSeed].cropId].displayName)})` : ''}</button>
+        <button type="button" class="insp-btn insp-btn-primary insp-xs-btn" data-act="plant-all-empty" data-seed="${selectedSeed ?? ''}" ${!hasFarmer || emptyCount === 0 || !selectedSeed ? 'disabled' : ''}>Plant All${selectedSeed ? ` (${esc(ITEM_DEFINITIONS[SEED_DEFINITIONS[selectedSeed].cropId].displayName)})` : ''}</button>
         <button type="button" class="insp-btn insp-btn-confirm insp-xs-btn" data-act="harvest-all-farm" ${readyCount === 0 && !hasCrateItems ? 'disabled' : ''}>Harvest All</button>
         <button type="button" class="insp-btn ${autoReplantOn ? 'insp-btn-confirm' : 'insp-btn-ghost'} insp-xs-btn" data-act="toggle-auto-replant" data-next="${autoReplantOn ? '0' : '1'}" aria-pressed="${autoReplantOn}">Auto-Replant: ${autoReplantOn ? 'On' : 'Off'}</button>
       </div>`;
@@ -1857,12 +1890,17 @@ export class SideInspector {
             <span class="insp-pane-count">${beds.length} Plots</span>
           </div>
           ${farmToolsHtml}
-          ${this.renderFarmBedsList(state, b)}
+          ${this.renderFarmBedsList(state, b, selectedSeed, mobileTouchMode)}
         </div>
       </div>`;
   }
 
-  private renderFarmBedsList(state: TownState, b: PlacedBuilding): string {
+  private renderFarmBedsList(
+    state: TownState,
+    b: PlacedBuilding,
+    selectedSeed: SeedItemId | null,
+    mobileTouchMode: boolean,
+  ): string {
     const beds = expandFarmBedsForLevel(b.cropBeds, b.level);
     const hasFarmer = b.assignedWorkers > 0;
     const hungerMult = hungerProductionMultiplier(state);
@@ -1873,6 +1911,9 @@ export class SideInspector {
           ? buildingProductionSpeedMultiplier(b)
           : 1;
     const bedRate = hasFarmer ? baseSpeedMult * hungerMult : 1;
+    const selCropName = selectedSeed
+      ? ITEM_DEFINITIONS[SEED_DEFINITIONS[selectedSeed].cropId].displayName
+      : null;
 
     const pills = beds
       .map((bed) => {
@@ -1900,6 +1941,20 @@ export class SideInspector {
                 ${uprootArmed ? 'Uproot?' : icon('trash')}
               </button>
             </div>`;
+        }
+
+        // On mobile/touch inside the Farm Plot menu, tapping an empty bed plants the selected seed
+        // directly in 1 tap so players can mix crops effortlessly without a secondary modal detour.
+        const directPlant = mobileTouchMode && hasFarmer && selectedSeed !== null;
+        if (directPlant) {
+          return `
+            <button type="button" class="farm-bed-pill is-empty" data-act="plant-bed" data-bed="${bed.bedIndex}" data-seed="${selectedSeed}">
+              <span class="farm-bed-ico is-empty">${icon(itemIconFor(SEED_DEFINITIONS[selectedSeed].cropId))}</span>
+              <span class="farm-bed-main">
+                <strong class="farm-bed-title">Bed #${bed.bedIndex + 1}</strong>
+                <span class="farm-bed-sub">Tap to plant ${esc(selCropName!)}</span>
+              </span>
+            </button>`;
         }
 
         return `

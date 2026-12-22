@@ -12047,6 +12047,54 @@ html.is-kb-open .modal-backdrop {
   font-variant-numeric: tabular-nums;
 }
 
+.insp-farm-seed-token.is-selectable {
+  appearance: none;
+  cursor: pointer;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(186, 156, 108, 0.28);
+  background: rgba(24, 30, 26, 0.62);
+  transition: border-color 120ms ease, background 120ms ease, transform 90ms ease;
+}
+
+.insp-farm-seed-token.is-selectable:hover {
+  border-color: rgba(235, 198, 114, 0.62);
+  background: rgba(46, 52, 42, 0.78);
+}
+
+.insp-farm-seed-token.is-selectable:active {
+  transform: scale(0.95);
+}
+
+.insp-farm-seed-token.is-selectable.is-selected {
+  border-color: #ebc672;
+  background: rgba(118, 86, 32, 0.52);
+  box-shadow: 0 0 0 1px rgba(235, 198, 114, 0.28);
+  color: #fff8e6;
+}
+
+.insp-farm-seed-token.is-selectable:focus-visible {
+  outline: 2px solid #ebc672;
+  outline-offset: 1px;
+}
+
+@media (pointer: coarse) {
+  .insp-farm-seed-token.is-selectable {
+    min-height: 28px;
+    padding: 3px 9px;
+  }
+
+  .world-2tone-bubble {
+    min-height: 32px;
+  }
+
+  .world-2tone-bubble::before {
+    inset: -8px;
+    border-radius: 14px;
+    pointer-events: auto;
+  }
+}
+
 .insp-farm-seed-token .tf-icon {
   width: 16px;
   height: 16px;

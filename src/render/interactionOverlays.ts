@@ -3,6 +3,7 @@ import {
   ALL_SEED_IDS,
   CELL_WORLD_SIZE,
   PLOT_WORLD_SIZE,
+  SEED_DEFINITIONS,
   SUBDIVISIONS_PER_PLOT,
   baseElevationForTerrain,
   buildingConstructionProgress,
@@ -231,7 +232,7 @@ export function collectWorldActionBubbles(
       continue;
     }
 
-    // Priority 2: Resource Collection Bubble (>= 50% local crate capacity)
+    // Priority 2: Resource Collection Bubble (>= 50% local crate capacity, or ripe FARM_PLOT bed ready to harvest)
     const crate = summarizeCollectibleCrate(b);
     if (crate) {
       out.push({
@@ -251,6 +252,36 @@ export function collectWorldActionBubbles(
         worldZ: cz,
       });
       continue;
+    }
+    if (b.type === 'FARM_PLOT' && b.cropBeds) {
+      let readyCount = 0;
+      let firstReadyItem: StorableItemId | null = null;
+      for (let bi = 0; bi < b.cropBeds.length; bi += 1) {
+        const bed = b.cropBeds[bi]!;
+        if (bed.seedId && bed.totalSeconds > 0 && bed.elapsedSeconds + 1e-7 >= bed.totalSeconds) {
+          readyCount += 1;
+          if (!firstReadyItem) firstReadyItem = SEED_DEFINITIONS[bed.seedId].cropId;
+        }
+      }
+      if (readyCount > 0 && firstReadyItem) {
+        out.push({
+          id: `collect_${b.id}`,
+          kind: 'collect',
+          buildingId: b.id,
+          buildingType: b.type,
+          row: tile.row,
+          col: tile.col,
+          resourceType: firstReadyItem,
+          storedAmount: readyCount,
+          collectTier: 'ready',
+          fillRatio: 0.75,
+          isFull: false,
+          worldX: cx,
+          worldY,
+          worldZ: cz,
+        });
+        continue;
+      }
     }
 
     // Priority 3: Unassigned worker slot (shown when idle villagers are available and not selected)

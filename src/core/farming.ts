@@ -14,7 +14,14 @@
  * - Lv.10:   12×12 subunits (6.0u), 11 plantable beds
  */
 
-import { SEED_DEFINITIONS, type SeedItemId } from './items';
+import {
+  ALL_SEED_IDS,
+  SEED_DEFINITIONS,
+  getSeedCount,
+  isSeedUnlockedForTownHall,
+  type SeedItemId,
+  type SeedPouch,
+} from './items';
 
 export interface FarmBedState {
   readonly bedIndex: number;
@@ -166,4 +173,67 @@ export function farmBedGrowthStage(bed: FarmBedState): 0 | 1 | 2 | 3 {
   if (pct < 0.34) return 1;
   if (pct < 0.78) return 2;
   return 3;
+}
+
+/**
+ * Returns every seed variety unlocked at `thLevel` with quantity `> 0` in the decoupled `seedPouch`.
+ */
+export function getUnlockedOwnedSeeds(
+  seedPouch: SeedPouch | undefined,
+  thLevel: number,
+): readonly SeedItemId[] {
+  const out: SeedItemId[] = [];
+  for (const sid of ALL_SEED_IDS) {
+    if (isSeedUnlockedForTownHall(sid, thLevel) && getSeedCount(seedPouch, sid) > 0) {
+      out.push(sid);
+    }
+  }
+  return out;
+}
+
+/**
+ * Resolves the active seed for Farm Plot planting (`Plant All`, mobile 1-tap pop-up,
+ * and inline inspector selection) strictly from the decoupled `seedPouch`:
+ * 1. Explicit user-selected chip if unlocked and `count > 0`.
+ * 2. Most recent bed `lastSeedId` (or active `seedId`) if unlocked and `count > 0`.
+ * 3. Most-stocked unlocked seed with `count > 0` (stable `ALL_SEED_IDS` tie-break).
+ */
+export function resolveActiveSeedForFarmPlot(
+  seedPouch: SeedPouch | undefined,
+  thLevel: number,
+  cropBeds: readonly FarmBedState[] | undefined,
+  explicitSelectedSeed?: SeedItemId | null,
+): SeedItemId | null {
+  if (
+    explicitSelectedSeed &&
+    isSeedUnlockedForTownHall(explicitSelectedSeed, thLevel) &&
+    getSeedCount(seedPouch, explicitSelectedSeed) > 0
+  ) {
+    return explicitSelectedSeed;
+  }
+  if (cropBeds) {
+    for (const bed of cropBeds) {
+      const candidate = bed.lastSeedId ?? bed.seedId ?? null;
+      if (
+        candidate &&
+        isSeedUnlockedForTownHall(candidate, thLevel) &&
+        getSeedCount(seedPouch, candidate) > 0
+      ) {
+        return candidate;
+      }
+    }
+  }
+  const owned = getUnlockedOwnedSeeds(seedPouch, thLevel);
+  if (owned.length === 0) return null;
+  let best: SeedItemId = owned[0]!;
+  let bestQty = getSeedCount(seedPouch, best);
+  for (let i = 1; i < owned.length; i += 1) {
+    const sid = owned[i]!;
+    const qty = getSeedCount(seedPouch, sid);
+    if (qty > bestQty) {
+      best = sid;
+      bestQty = qty;
+    }
+  }
+  return best;
 }

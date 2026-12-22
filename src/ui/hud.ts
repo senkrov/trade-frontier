@@ -19,6 +19,7 @@ import {
   calculateRpgInventorySlotCap,
   calculateTotalResidents,
   computeTh1HomesteadGuide,
+  countReadyCharterOrders,
   countUsedRpgInventorySlots,
   describeCoreMaterialCapacity,
   describeMealNourishmentForTown,
@@ -147,7 +148,7 @@ export interface HudCallbacks {
   readonly onFinishPathMode: () => void;
   readonly onCollectBubble: (target: CollectBubbleTarget) => void;
   readonly onAssignWorkerBubble?: (target: AssignWorkerBubbleTarget) => void;
-  readonly onPlantBubble?: (target: PlantBubbleTarget) => void;
+  readonly onPlantBubble?: (target: PlantBubbleTarget, pointerType?: string) => void;
   readonly onSelectBubble?: (target: SelectBubbleTarget) => void;
   readonly onRetryReconnect: () => void;
   readonly onReturnHomeFromVisit: () => void;
@@ -244,6 +245,7 @@ interface ActivePipPointer {
   readonly pointerId: number;
   readonly pipId: string;
   readonly mode: 'collect' | 'assign' | 'plant' | 'select';
+  readonly pointerType: string;
   readonly startX: number;
   readonly startY: number;
   moved: boolean;
@@ -942,15 +944,18 @@ export class GameHud {
     document.addEventListener('pointerdown', this.onDocPointerDownBound);
 
     // Drag-safe tap handling on actionable floating world bubbles (<= 12px movement slop)
+    // `stopPropagation()` prevents canvas raycasts / camera tap selection from opening the building underneath.
     this.floatingLayer.addEventListener('pointerdown', (e) => {
       const el = e.target as HTMLElement | null;
       if (!el) return;
       const collectEl = el.closest<HTMLElement>('[data-collect-pip]');
       if (collectEl?.dataset.collectPip) {
+        e.stopPropagation();
         this.activePipPointer = {
           pointerId: e.pointerId,
           pipId: collectEl.dataset.collectPip,
           mode: 'collect',
+          pointerType: e.pointerType || 'mouse',
           startX: e.clientX,
           startY: e.clientY,
           moved: false,
@@ -959,10 +964,12 @@ export class GameHud {
       }
       const assignEl = el.closest<HTMLElement>('[data-assign-pip]');
       if (assignEl?.dataset.assignPip) {
+        e.stopPropagation();
         this.activePipPointer = {
           pointerId: e.pointerId,
           pipId: assignEl.dataset.assignPip,
           mode: 'assign',
+          pointerType: e.pointerType || 'mouse',
           startX: e.clientX,
           startY: e.clientY,
           moved: false,
@@ -971,10 +978,12 @@ export class GameHud {
       }
       const plantEl = el.closest<HTMLElement>('[data-plant-pip]');
       if (plantEl?.dataset.plantPip) {
+        e.stopPropagation();
         this.activePipPointer = {
           pointerId: e.pointerId,
           pipId: plantEl.dataset.plantPip,
           mode: 'plant',
+          pointerType: e.pointerType || 'mouse',
           startX: e.clientX,
           startY: e.clientY,
           moved: false,
@@ -983,10 +992,12 @@ export class GameHud {
       }
       const selectEl = el.closest<HTMLElement>('[data-select-pip]');
       if (selectEl?.dataset.selectPip) {
+        e.stopPropagation();
         this.activePipPointer = {
           pointerId: e.pointerId,
           pipId: selectEl.dataset.selectPip,
           mode: 'select',
+          pointerType: e.pointerType || 'mouse',
           startX: e.clientX,
           startY: e.clientY,
           moved: false,
@@ -1010,7 +1021,7 @@ export class GameHud {
       const dist = Math.hypot(e.clientX - ap.startX, e.clientY - ap.startY);
       if (ap.moved || dist > PIP_TAP_SLOP_PX) return;
       this.lastPipPointerUpMs = performance.now();
-      this.dispatchPipAction(ap.pipId, ap.mode);
+      this.dispatchPipAction(ap.pipId, ap.mode, ap.pointerType);
     };
     window.addEventListener('pointerup', this.onWindowPointerUpBound);
 
@@ -1023,7 +1034,10 @@ export class GameHud {
 
     // Keyboard activation & programmatic click fallback (deduplicated against pointerup)
     this.floatingLayer.addEventListener('click', (e) => {
-      if (performance.now() - this.lastPipPointerUpMs < 350) return;
+      if (performance.now() - this.lastPipPointerUpMs < 350) {
+        e.stopPropagation();
+        return;
+      }
       const el = e.target as HTMLElement | null;
       if (!el) return;
       const collectEl = el.closest<HTMLElement>('[data-collect-pip]');
@@ -1260,6 +1274,7 @@ export class GameHud {
   private dispatchPipAction(
     pipId: string,
     mode: 'collect' | 'assign' | 'plant' | 'select',
+    pointerType?: string,
   ): void {
     if (mode === 'collect') {
       const target = this.pipCollectTargets.get(pipId);
@@ -1273,7 +1288,7 @@ export class GameHud {
     }
     if (mode === 'plant') {
       const target = this.pipPlantTargets.get(pipId);
-      if (target) this.callbacks.onPlantBubble?.(target);
+      if (target) this.callbacks.onPlantBubble?.(target, pointerType);
       return;
     }
     const target = this.pipSelectTargets.get(pipId);
@@ -2381,7 +2396,7 @@ export class GameHud {
                   `<span class="pop-seed-pill">${icon(itemIconFor(SEED_DEFINITIONS[sid].cropId))}${esc(ITEM_DEFINITIONS[SEED_DEFINITIONS[sid].cropId].displayName)} ×${fmtNum(getSeedCount(state.seedPouch, sid))}</span>`,
               )
               .join('')}</div>`
-          : `<div class="food-pop-note">No seeds in Inventory — visit the Seed Wagon or gather Wild Grain!</div>`;
+          : `<div class="food-pop-note">No seeds in Seed Pouch — visit the Seed Wagon or gather Wild Grain!</div>`;
 
       const cartBtnHtml = state.travelingMerchant
         ? `<button type="button" class="insp-btn insp-btn-primary pop-inv-btn" data-pop-open="cart">${icon('cart')}Visit Seed Wagon</button>`
@@ -2649,15 +2664,7 @@ export class GameHud {
     this.inventoryBtn.setAttribute('aria-label', `Inventory (${usedSlots}/${capSlots} Slots)`);
 
     // Seed Wagon daytime status + Frontier Caravan Charter ready indicator
-    const readyCharters = state.charterBoard
-      ? state.charterBoard.orders.filter(
-          (o) =>
-            !o.claimed &&
-            Object.entries(o.cost).every(
-              ([k, v]) => getItemCount(state.inventory, k as StorableItemId) >= (v ?? 0),
-            ),
-        ).length
-      : 0;
+    const readyCharters = countReadyCharterOrders(state);
     const charterSuffix =
       readyCharters > 0
         ? ` · ${readyCharters} Charter Order${readyCharters === 1 ? '' : 's'} ready!`
